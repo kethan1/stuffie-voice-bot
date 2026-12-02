@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import os
 import sqlite3
 import stat
 import threading
@@ -209,6 +210,23 @@ def test_a_broken_file_is_an_error_to_read_and_check(tmp_path: Path) -> None:
         book.book.check()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="no folder is closed to root")
+def test_a_folder_closed_to_the_reader_is_an_error_not_an_empty_logbook(tmp_path: Path) -> None:
+    """Setup mode is not the lucy user, who owns /var/lib/lucy (mode 0700). If it is kept
+    out, that must be a LogbookError: any other error stopped setup mode before its Wi-Fi
+    came on, and "no conversations" would be untrue."""
+    book = Book(tmp_path)
+    book.write(said(0, "hi lucy"))
+    book.path.parent.chmod(0)
+    try:
+        for read in (book.book.summary, book.book.conversations, book.book.clear):
+            with pytest.raises(LogbookError, match="cannot read"):
+                read()
+    finally:
+        book.path.parent.chmod(0o700)
+    assert book.book.summary().turns == 1  # and nothing was deleted
+
+
 def test_check_makes_the_file_and_counts(tmp_path: Path) -> None:
     book = Book(tmp_path)
     assert book.book.check().turns == 0
@@ -248,6 +266,13 @@ class TestDeployment:
         unit = (REPO / "deploy" / "systemd" / "lucy-setup.service").read_text()
         (paths,) = [line for line in unit.splitlines() if line.startswith("ReadWritePaths=")]
         assert "-/var/lib/lucy" in paths.split()  # "-": absent until Lucy has run once
+        # The folder is the lucy user's alone (StateDirectoryMode=0700), and setup mode is
+        # root with a bounding set: without this capability it is shut out like anyone else.
+        (capabilities,) = [
+            line for line in unit.splitlines() if line.startswith("CapabilityBoundingSet=")
+        ]
+        assert "CAP_DAC_OVERRIDE" in capabilities.partition("=")[2].split()
+        assert "\nUser=" not in unit  # root: the capability means nothing to another user
         assert "Conflicts=lucy.service" in unit  # so the two never have it open together
         persist = (REPO / "deploy" / "bin" / "lucy-persist").read_text()
         assert "/var/lib/lucy" in persist

@@ -997,8 +997,10 @@ grown-up.
   `LoadCredential=`. They are not in the config file, the environment, the
   logs, or the repository.
 * **Setup mode** (`lucy-setup.service`) runs as root, because it changes
-  NetworkManager's connections and `/etc/lucy`. It has no capabilities except
-  binding port 80, and sees a read-only system except those two directories.
+  NetworkManager's connections and `/etc/lucy`. It has two capabilities
+  (binding port 80, and opening the logbook, which belongs to the `lucy` user
+  and is closed to everyone else), and sees a read-only system except those two
+  directories and the logbook's.
   It serves its page only on Lucy's own WPA2 hotspot, whose password (unique to
   each goose, root-only in `/etc/lucy/setup-hotspot.toml`) is on the card
   inside her zipper. A child holding her wing at wake-up only gets the hotspot,

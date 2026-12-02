@@ -22,12 +22,16 @@ ExecStopPost=-+/bin/systemctl start --no-block lucy.service
 TimeoutStopSec=20
 MemoryMax=1G
 
-# Root, because it changes NetworkManager's connections and /etc/lucy, but with no capability
-# except serving the page on port 80, and a read-only view of everything else. The page is
-# only served on Lucy's own hotspot (10.42.0.1), whose password is on the card inside her.
+# Root, because it changes NetworkManager's connections and /etc/lucy, but with only two
+# capabilities and a read-only view of everything else. The page is only served on Lucy's own
+# hotspot (10.42.0.1), whose password is on the card inside her.
 # /var/lib/lucy holds her logbook, which the page shows and can delete ("-": it is not there
 # until Lucy has run once).
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# CAP_NET_BIND_SERVICE: serving the page on port 80.
+# CAP_DAC_OVERRIDE: opening her logbook. It and its folder belong to the lucy user and are
+# closed to everyone else (StateDirectoryMode=0700 in lucy.service), and root without this
+# capability is "everyone else".
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_DAC_OVERRIDE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/etc/lucy /etc/NetworkManager/system-connections -/var/lib/lucy

@@ -183,7 +183,7 @@ class Logbook:
     # These block for a moment on the SD card, so call them through asyncio.to_thread.
 
     def summary(self) -> Summary:
-        if not self.path.exists():
+        if not self._written():
             return Summary()
         with self._reading() as db:
             conversations, turns = db.execute(
@@ -201,7 +201,7 @@ class Logbook:
 
         ``flagged``: only those in which a safety screen stepped in.
         """
-        if not self.path.exists():
+        if not self._written():
             return []
         only = "HAVING MAX(concern != '') " if flagged else ""
         with self._reading() as db:
@@ -224,7 +224,7 @@ class Logbook:
 
     def clear(self) -> int:
         """Delete every row, for good. Returns how many turns there were."""
-        if not self.path.exists():
+        if not self._written():
             return 0
         with self._reading() as db:
             removed = db.execute("DELETE FROM turns").rowcount
@@ -243,6 +243,18 @@ class Logbook:
         return self.summary()
 
     # -- the file --------------------------------------------------------------------------
+
+    def _written(self) -> bool:
+        """Whether Lucy has started her logbook yet. Raises LogbookError if that cannot be
+        told, as when its folder is closed to this user: that is not the same as no logbook,
+        and whoever asked (setup mode's page, lucy doctor) should say so."""
+        try:
+            self.path.stat()  # not exists(): what it makes of a closed folder varies by Python
+        except FileNotFoundError:
+            return False
+        except OSError as error:
+            raise LogbookError(f"cannot read {self.path}: {error}") from error
+        return True
 
     @contextlib.contextmanager
     def _reading(self) -> Iterator[sqlite3.Connection]:

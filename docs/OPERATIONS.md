@@ -335,6 +335,7 @@ installed and up to date without `--local-backup`.
 | The beak barely moves, or only on loud words | Not enough power to beat its spring (the L293D loses about 2 V) | Raise `motors.motion.beak_min_power`, charge the motor battery, or use a weaker spring |
 | Motors do nothing, but `lucy motors` gives no error | Motor battery off or flat, no shared ground, or no logic supply | Check the battery switch, the GND link between the Pi and the L293D, and that its VCC1 (pin 16) has the Pi's 5 V |
 | A motor stops for a moment in a long sentence | The `max_hold_s` safety rest | Working as intended: no motor runs more than 2 s without a pause |
+| "Setup time!", then nothing: no setup Wi-Fi, and she wakes up again | Setup mode stopped before its Wi-Fi came on | `journalctl -u lucy-setup -e` shows why. Re-run the installer if she was updated by hand: the units in `deploy/systemd/` must match the code |
 | "Setup time!", then "I couldn't turn on my setup Wi-Fi" | NetworkManager could not start the hotspot. Most often the Wi-Fi country is not set | `journalctl -u lucy-setup -e`; set the country with `sudo raspi-config nonint do_wifi_country GB` (your country's code) |
 | The phone joined her setup Wi-Fi, but no page opened | The phone skipped its sign-in check | Open <http://10.42.0.1> in the browser |
 | Holding her wing at wake-up does nothing | Setup mode is not installed (no NetworkManager), or `setup.hold_to_start_s = 0` | `systemctl status lucy-setup.path`; re-run the installer |

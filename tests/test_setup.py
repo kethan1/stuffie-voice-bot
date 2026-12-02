@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import os
 import re
 import socket
 import stat
@@ -878,6 +879,26 @@ class TestConversations:
             reply = await rig.client.get("/conversations")
             assert reply.status_code == 400
             assert "cannot read" in reply.text
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="no folder is closed to root")
+    async def test_a_logbook_setup_mode_is_shut_out_of_does_not_stop_her_setup_wifi(
+        self, config_file: Path
+    ) -> None:
+        """Her logbook's folder belongs to the lucy user and is closed to everyone else.
+        Being shut out of it once stopped setup mode before its Wi-Fi came on."""
+        rig = Rig(config_file)
+        rig.wrote(chat(0, "hi lucy"))
+        folder = rig.logbook.path.parent
+        folder.chmod(0)
+        try:
+            async with rig:  # she has said that her setup Wi-Fi is on
+                assert rig.network.hotspot == HOTSPOT
+                assert "Her logbook could not be read." in (await rig.client.get("/")).text
+                reply = await rig.client.get("/conversations")
+                assert reply.status_code == 400
+                assert "cannot read" in reply.text
+        finally:
+            folder.chmod(0o700)
 
     async def test_its_settings_are_saved_from_the_page(self, config_file: Path) -> None:
         async with Rig(config_file) as rig:
