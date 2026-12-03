@@ -41,7 +41,7 @@ one to three short, witty sentences, usually starting within about a second.
   power saving and CPU throttling are switched off only for the moments that
   matter.
 * **Frugal:** event-driven with no polling. The mic is open only while the
-  wing is squeezed, the amp and speaker sleep when idle, and three power
+  wing is squeezed, the speaker is closed when she dozes, and three power
   profiles (active / standby / dormant) apply on a headless, tuned
   Raspberry Pi OS Lite.
 * **Kind and safe:** an on-device screen catches signs that a child is hurt or
@@ -56,8 +56,7 @@ one to three short, witty sentences, usually starting within about a second.
   safety screen stepped in. A grown-up reads it (and deletes it) from a phone
   in setup mode, so a child who tells Lucy something serious has not told
   nobody. It is written after each turn, off the event loop, so no answer
-  waits for it. Lucy never reads it herself, it never leaves the Pi, and
-  `logbook.enabled = false` turns it off.
+  waits for it. Lucy never reads it herself, and it never leaves the Pi.
 * **Robust:** Lucy explains problems out loud ("Can a grown-up check the
   Wi-Fi?"). She falls back to a second model when rate-limited, is restarted
   by the systemd watchdog if wedged, and supports a read-only root filesystem
@@ -69,10 +68,6 @@ one to three short, witty sentences, usually starting within about a second.
   zipper opens her settings page on a phone, where a grown-up picks a network,
   changes her settings and API keys, and tries her voice and motors. She says
   out loud whether a network worked, and puts everything back if it did not.
-* **Works offline (optional):** with `--local-backup`, Lucy keeps answering
-  when GroqCloud is unreachable. She uses faster-whisper and Gemma 3 1B
-  (Ollama) on the Pi itself, says she is "thinking with her own goose brain",
-  and switches back to the cloud as soon as it is reachable again.
 
 The design rationale (technology choices, latency budget, power strategy,
 safety model, and failure handling) is in
@@ -87,7 +82,8 @@ safety model, and failure handling) is in
 
 ## Quick start (on the Pi)
 
-1. Flash **Raspberry Pi OS Lite (64-bit)**, enable SSH and Wi-Fi, and wire the parts
+1. Flash **Raspberry Pi OS Lite (64-bit)**, enable SSH and Wi-Fi, plug in the USB
+   speaker and microphone, and wire the wing button and motors
    ([docs/HARDWARE.md](docs/HARDWARE.md)).
 2. A grown-up creates a Groq API key at <https://console.groq.com> and turns on
    Zero Data Retention. For Lucy's natural voice, they also create a free
@@ -96,9 +92,8 @@ safety model, and failure handling) is in
 
    ```bash
    git clone <this repository> lucy && cd lucy
-   sudo deploy/install.sh --i2s-amp --motors --tune   # paste the API keys when asked
+   sudo deploy/install.sh --motors --tune   # paste the API keys when asked
    # no motors wired yet: leave out --motors
-   # optional offline brain (~2 GB):  add --local-backup
    sudo reboot
    ```
 
@@ -146,8 +141,8 @@ the installer refuses a stale lock.
 
 Lucy runs on a laptop's own microphone and speakers, with the Enter key standing
 in for her wing. [`dev.toml`](dev.toml) holds the few settings that differ from
-the Pi. It uses the voice in `./voices` and the keyboard button, has no LED, and
-leaves the laptop's CPU governor and Wi-Fi alone. Everything else, including
+the Pi. It uses the voice in `./voices` and the keyboard button, and leaves the
+laptop's CPU governor and Wi-Fi alone. Everything else, including
 the Groq models, the safety screen, and the streaming pipeline, is the same code
 and configuration the Pi runs.
 
@@ -160,7 +155,6 @@ make doctor       # fetches the backup voice the first time; checks keys, both v
 make say          # Lucy says hello through the speakers (TEXT="..." to change it)
 make voices       # the cloud voices she can speak with, with samples
 make run          # talk to her: Enter to start, Enter again to stop; Ctrl-C quits
-make bench        # latency breakdown, measured from this laptop
 make setup        # setup mode's settings page with pretend Wi-Fi: http://127.0.0.1:8080
 ```
 
@@ -170,12 +164,9 @@ different config. With `dev.toml`, the log shows what Lucy heard and what the mo
 
 * **Other sound devices:** `uv run python -m sounddevice` lists them. Put a name
   in `audio.input_device` / `audio.output_device` in `dev.toml`.
-* **The offline brain:** run `make stt-model`, install [Ollama](https://ollama.com),
-  run `ollama pull gemma3:1b`, and set `[local] enabled = true` in `dev.toml`.
-  `make doctor` then checks it too, and `uv run lucy --config dev.toml bench
-  --brain local` measures it. To rehearse an outage, start Lucy
-  with the laptop's Wi-Fi off. She answers with her own goose brain, and goes
-  back to the cloud a turn or so after the Wi-Fi returns.
+* **An outage:** start Lucy with the laptop's Wi-Fi off. She answers every
+  question with "I can't reach my thinking cloud right now", and is back to
+  normal on the first turn after the Wi-Fi returns.
 
 ## Project layout
 
@@ -187,11 +178,13 @@ src/lucy/
   adapters/      Groq/OpenAI-compatible HTTP, Speechify, Piper, PortAudio, libgpiod,
                  motors (L293D on hardware PWM), power knobs, the logbook (SQLite)
   platform/      systemd notify/watchdog, journald-aware logging
-  tools/         `lucy doctor`, `lucy bench`
   setup/         setup mode: her own Wi-Fi hotspot, the settings page, the conversations
-                 in her logbook, NetworkManager
+                 in her logbook, NetworkManager, and how a running Lucy hands over to it
   persona.py     Lucy's personality spec, system prompt, and fixed lines
-  app.py         composition root (brains.py, voices.py, and motors.py assemble the parts)
+  assembly.py    builds each part from the config: brain, voice, speaker, mic, motors, …
+  app.py         `lucy run`: connects the parts to the core and to systemd
+  cli.py         the `lucy` command line
+  doctor.py      `lucy doctor`
   config.py      strict TOML configuration
 deploy/          installer, systemd units, ALSA routing, boot tuning, setup mode's DNS
 dev.toml         laptop settings for development (`make run`)

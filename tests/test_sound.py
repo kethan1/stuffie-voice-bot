@@ -439,7 +439,7 @@ async def test_system_mixer_stops_at_its_limit_without_software_gain(
 async def test_a_card_with_no_volume_control_does_not_change_software_audio(
     sounddevice: types.SimpleNamespace, mixers: list[FakeMixer]
 ) -> None:
-    speaker = speaker_with_mixer(sounddevice, mixers, high=None)  # an I2S amplifier
+    speaker = speaker_with_mixer(sounddevice, mixers, high=None)  # a card without a mixer
     await peak_of(speaker, sounddevice)
     original_peak = await peak_of(speaker, sounddevice)
     speaker.set_volume(9.0)

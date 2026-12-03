@@ -1,4 +1,4 @@
-"""Stand-ins for the hardware button and LED, for development and bring-up.
+"""Stand-ins for the wing button and the motors, for development and bring-up.
 
 ``lucy run --keyboard`` turns the Enter key into the push-to-talk button, so
 the whole voice loop can be tested over SSH (or on a laptop) before any wiring
@@ -40,10 +40,7 @@ class KeyboardButton:
 
 
 class LogIndicator:
+    """Where Lucy shows her status when she has no motors to show it with: the debug log."""
+
     def show(self, status: Status) -> None:
         log.debug("status: %s", status.value)
-
-
-class NullIndicator:
-    def show(self, status: Status) -> None:
-        pass

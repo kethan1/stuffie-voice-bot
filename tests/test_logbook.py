@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def said(conversation: int, heard: str, answer: str = "Honk!") -> TurnRecord:
-    return TurnRecord(conversation, heard, answer, brain="cloud")
+    return TurnRecord(conversation, heard, answer)
 
 
 def screened(conversation: int, heard: str) -> TurnRecord:
@@ -63,16 +63,33 @@ def test_turns_are_read_back_by_conversation_latest_first(tmp_path: Path) -> Non
     assert [turn.heard for turn in first.turns] == ["why is the sky blue", "why?"]
     assert [turn.heard for turn in latest.turns] == ["hi lucy"]
     turn = first.turns[0]
-    assert (turn.said, turn.outcome, turn.concern, turn.brain) == (
-        "Sunlight!",
-        "answered",
-        "",
-        "cloud",
-    )
+    assert (turn.said, turn.outcome, turn.concern) == ("Sunlight!", "answered", "")
     assert first.started == turn.at == 1_800_000_001.0
     assert not first.flagged
     found = book.book.summary()
     assert (found.conversations, found.turns, found.flagged) == (2, 3, 0)
+
+
+def test_a_logbook_from_before_the_offline_brain_went_keeps_working(tmp_path: Path) -> None:
+    """Older logbooks have a ``brain`` column too (cloud or local). It is left alone."""
+    path = tmp_path / "state" / "logbook.db"
+    path.parent.mkdir()
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE turns (id INTEGER PRIMARY KEY, conversation INTEGER NOT NULL, "
+            "at REAL NOT NULL, heard TEXT NOT NULL, said TEXT NOT NULL, outcome TEXT NOT NULL, "
+            "concern TEXT NOT NULL DEFAULT '', reasons TEXT NOT NULL DEFAULT '', "
+            "drafted TEXT NOT NULL DEFAULT '', brain TEXT NOT NULL DEFAULT '')"
+        )
+        db.execute(
+            "INSERT INTO turns (conversation, at, heard, said, outcome, brain) "
+            "VALUES (1, 1800000000.0, 'hi', 'Honk!', 'answered', 'local')"
+        )
+    book = Book(tmp_path)
+    book.write(said(0, "why is the sky blue", "Sunlight!"))
+    latest, first = book.book.conversations()
+    assert [turn.heard for turn in first.turns] == ["hi"]
+    assert [turn.heard for turn in latest.turns] == ["why is the sky blue"]
 
 
 def test_a_restart_begins_a_new_conversation_and_keeps_the_old(tmp_path: Path) -> None:

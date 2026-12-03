@@ -87,7 +87,7 @@ def test_the_speaker_is_never_the_microphone_or_hdmi(pi: Path) -> None:
 
 
 def test_without_a_usb_speaker_the_one_in_asound_conf_is_used(tmp_path: Path) -> None:
-    """An I2S amplifier is not USB, so it is reached through asound.conf's own card."""
+    """A card that is not USB is reached through asound.conf's own card."""
     plug(tmp_path, 0, "Headphones", usb=False)
     chosen = route("output", "", root=tmp_path)
     assert chosen.card is None
@@ -95,9 +95,9 @@ def test_without_a_usb_speaker_the_one_in_asound_conf_is_used(tmp_path: Path) ->
 
 
 def test_a_configured_card_that_is_not_usb_is_used(tmp_path: Path) -> None:
-    plug(tmp_path, 0, "MAX98357A", usb=False)
+    plug(tmp_path, 0, "Onboard", usb=False)
     plug(tmp_path, 1, "Device")
-    assert route("output", "MAX98357A", root=tmp_path).card == cards(tmp_path)[0]
+    assert route("output", "Onboard", root=tmp_path).card == cards(tmp_path)[0]
 
 
 def test_a_plain_speaker_is_chosen_over_a_headset() -> None:

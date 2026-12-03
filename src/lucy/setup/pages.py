@@ -376,7 +376,6 @@ class LogView:
     pages: int
     flagged: bool
     """Only the conversations in which a safety screen stepped in."""
-    recording: bool
     keep_days: int
 
 
@@ -391,8 +390,6 @@ def _turn(turn: LoggedTurn) -> str:
     if turn.flagged:
         concern = _CONCERN_LABELS.get(turn.concern, turn.concern)
         remarks.append(f"{concern} ({turn.reasons})" if turn.reasons else concern)
-    if turn.brain == "local":
-        remarks.append("answered offline")
     drafted = (
         f'<p class="help">The model had written: {_e(turn.drafted)}</p>' if turn.drafted else ""
     )
@@ -424,13 +421,9 @@ def conversations_page(view: LogView, *, notice: str = "", error: str = "") -> s
 
     found = view.found
     recording = (
-        (
-            f"She deletes them after {_count(view.keep_days, 'day')}."
-            if view.keep_days
-            else "She keeps them until you delete them."
-        )
-        if view.recording
-        else "Writing them down is turned off, so nothing new is added."
+        f"She deletes them after {_count(view.keep_days, 'day')}."
+        if view.keep_days
+        else "She keeps them until you delete them."
     )
     filters = " · ".join(
         (

@@ -17,9 +17,6 @@ output_device = ""
 [button]
 backend = "keyboard"           # Enter starts talking, Enter again stops
 
-[led]
-enabled = false                # no LED: status changes are logged at debug level
-
 [power]
 manage_cpu_governor = false    # leave the laptop's own power management alone
 manage_wifi = false
@@ -30,8 +27,3 @@ log_transcripts = true         # show what Lucy heard and what the model replied
 [logbook]
 database = "logbook.db"        # beside this file, and gitignored; `make setup` shows what is in it
 
-[local]
-# The offline brain, as on the Pi. To try it: `make stt-model`, install Ollama
-# (https://ollama.com), `ollama pull gemma3:1b`, then set enabled = true.
-enabled = false
-stt_model = "models/faster-whisper-tiny.en"

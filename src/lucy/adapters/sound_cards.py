@@ -14,9 +14,8 @@ differently after a reconnect is used without a restart or a new ``asound.conf``
    which the installer writes), if it is plugged in.
 2. Otherwise a USB card that can play (or record), one that does only that first (so a
    headset's speaker is not chosen over a plain speaker), then the lowest-numbered.
-3. Otherwise nothing: the variable is cleared and ``asound.conf``'s own card is used. That is
-   how an I2S amplifier (always present, not USB) keeps working, and when it is missing too
-   the stream fails, with an error that says no speaker was found.
+3. Otherwise nothing: the variable is cleared and ``asound.conf``'s own card is used. When
+   that is missing too, the stream fails, with an error that says no speaker was found.
 
 The onboard outputs (HDMI and the headphone jack) are never chosen in step 2: they are
 always present, so choosing one would play to nothing and hide that the speaker is gone.

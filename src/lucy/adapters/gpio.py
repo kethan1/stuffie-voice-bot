@@ -1,4 +1,4 @@
-"""Push-to-talk button and status LED on the GPIO character device (libgpiod v2).
+"""The push-to-talk button, and output lines, on the GPIO character device (libgpiod v2).
 
 There are no polling loops and no helper threads. The kernel timestamps
 each button edge, applies the debounce period itself, and wakes the asyncio
@@ -16,7 +16,7 @@ from datetime import timedelta
 from typing import Any
 
 from lucy.core.errors import ConfigError
-from lucy.core.types import ButtonEvent, Status
+from lucy.core.types import ButtonEvent
 
 log = logging.getLogger(__name__)
 
@@ -111,11 +111,9 @@ class GpioButton:
 
 
 class GpioOutput:
-    """A single output line (an LED behind a resistor, a motor driver input), starting off."""
+    """A single output line (a motor driver input), starting off."""
 
-    def __init__(
-        self, chip: str, line: int, *, active_low: bool = False, consumer: str = "lucy-led"
-    ) -> None:
+    def __init__(self, chip: str, line: int, *, consumer: str, active_low: bool = False) -> None:
         import gpiod
         from gpiod.line import Direction, Value
 
@@ -144,40 +142,3 @@ class GpioOutput:
     def close(self) -> None:
         self.set(False)
         self._request.release()
-
-
-_BLINK_PERIOD_S = {Status.THINKING: 0.25, Status.ERROR: 0.1}
-
-
-class LedIndicator:
-    """Shows Lucy's status on one LED (e.g. hidden in an eye) using event-loop timers.
-
-    off: idle  ·  solid: listening  ·  slow blink: thinking  ·  solid: speaking
-    fast blink: something went wrong
-    """
-
-    def __init__(self, led: GpioOutput) -> None:
-        self._led = led
-        self._blinker: asyncio.Task[None] | None = None
-
-    def show(self, status: Status) -> None:
-        if self._blinker is not None:
-            self._blinker.cancel()
-            self._blinker = None
-        period = _BLINK_PERIOD_S.get(status)
-        if period is not None:
-            self._blinker = asyncio.get_running_loop().create_task(self._blink(period))
-        else:
-            self._led.set(status in (Status.LISTENING, Status.SPEAKING))
-
-    async def _blink(self, period: float) -> None:
-        on = True
-        while True:
-            self._led.set(on)
-            on = not on
-            await asyncio.sleep(period)
-
-    def close(self) -> None:
-        if self._blinker is not None:
-            self._blinker.cancel()
-        self._led.close()

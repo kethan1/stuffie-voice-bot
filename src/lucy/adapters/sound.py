@@ -6,9 +6,8 @@ Power and privacy:
   not listening, nothing is reading the microphone at all, not even into a
   buffer.
 * The speaker stream is opened when a conversation starts and closed when
-  Lucy goes dormant. Closing it lets the I2S amplifier power down (the
-  ``max98357a`` overlay drives its SD pin from the PCM state) and stops the
-  audio callback from waking the CPU.
+  Lucy goes dormant. Closing it lets the speaker idle and stops the audio
+  callback from waking the CPU.
 
 Playback runs from a PortAudio callback fed by a queue of clips. Consecutive
 clips are spliced sample-accurately (no gaps between sentences), an empty
@@ -21,8 +20,8 @@ buffer it fills reaches the DAC (PortAudio's ``outputBufferDacTime``), so the
 report is accurate to a sample, however much audio is queued ahead of it.
 
 Volume commands change only the sound card's ALSA mixer, up to ``speaker_max_db``. They do
-not change the audio samples in software. A card with no playback volume control, such as
-the MAX98357A I2S amplifier, cannot be made louder or quieter by these commands. The listener
+not change the audio samples in software. A card with no playback volume control cannot be
+made louder or quieter by these commands. The listener
 is told about each clip as it was made, so Lucy's beak opens just as wide at any volume.
 
 A speaker that comes unplugged (a USB speaker's cable works loose inside a stuffed goose)

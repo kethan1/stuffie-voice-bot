@@ -57,13 +57,14 @@ CREATE TABLE IF NOT EXISTS turns (
     outcome      TEXT NOT NULL,     -- lucy.core.types.Outcome
     concern      TEXT NOT NULL DEFAULT '',  -- lucy.core.types.Concern, '' if no screen stepped in
     reasons      TEXT NOT NULL DEFAULT '',  -- the patterns that matched, comma-separated
-    drafted      TEXT NOT NULL DEFAULT '',  -- what the model had written when a screen stopped it
-    brain        TEXT NOT NULL DEFAULT ''   -- cloud or local
+    drafted      TEXT NOT NULL DEFAULT ''   -- what the model had written when a screen stopped it
 );
 CREATE INDEX IF NOT EXISTS turns_by_conversation ON turns (conversation, id);
 CREATE INDEX IF NOT EXISTS turns_by_time ON turns (at);
 """
-_COLUMNS = "conversation, at, heard, said, outcome, concern, reasons, drafted, brain"
+_COLUMNS = "conversation, at, heard, said, outcome, concern, reasons, drafted"
+# A logbook from before Lucy lost her offline brain also has a ``brain`` column, which is
+# left alone: it has a default, and nothing reads it.
 
 
 class LogbookError(LucyError):
@@ -81,7 +82,6 @@ class LoggedTurn:
     """Why a safety screen stepped in ("" if none did)."""
     reasons: str
     drafted: str
-    brain: str
 
     @property
     def flagged(self) -> bool:
@@ -150,7 +150,7 @@ class Logbook:
                         "SELECT COALESCE(MAX(conversation), 0) + 1 FROM turns"
                     ).fetchone()[0]
                 db.execute(
-                    f"INSERT INTO turns ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    f"INSERT INTO turns ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         number,
                         at,
@@ -160,7 +160,6 @@ class Logbook:
                         "" if turn.concern is Concern.NONE else turn.concern.value,
                         ",".join(turn.reasons),
                         turn.drafted,
-                        turn.brain,
                     ),
                 )
             self._era, self._number = turn.conversation, number

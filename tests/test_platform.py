@@ -22,7 +22,6 @@ class TestConfig:
         config = load_config(None)
         assert config.llm.model == "openai/gpt-oss-20b"
         assert config.llm.params["reasoning_effort"] == "low"
-        assert config.memory.notes
         assert config.memory.model not in (config.llm.model, config.llm.fallback_model)
 
     def test_shipped_config_is_valid(self) -> None:
@@ -33,20 +32,18 @@ class TestConfig:
     def test_laptop_config_leaves_the_laptop_alone(self) -> None:
         config = load_config(REPO / "dev.toml")
         assert config.button.backend == "keyboard"
-        assert not config.led.enabled
         assert not config.power.manage_cpu_governor
         assert not config.power.manage_wifi
         assert config.tts.voice == REPO / "voices" / "en_US-lessac-medium.onnx"  # `make voice`
-        assert config.local.stt_model == REPO / "models" / "faster-whisper-tiny.en"
         assert config.logbook.database == REPO / "logbook.db"  # not /var/lib/lucy; gitignored
         assert "logbook.db" in (REPO / ".gitignore").read_text().splitlines()
 
     def test_relative_paths_are_relative_to_the_config_file(self, tmp_path: Path) -> None:
         path = tmp_path / "c.toml"
-        path.write_text('[tts]\nvoice = "voices/x.onnx"\n[local]\nstt_model = "/m/tiny"\n')
+        path.write_text('[tts]\nvoice = "voices/x.onnx"\n[logbook]\ndatabase = "/m/l.db"\n')
         config = load_config(path)
         assert config.tts.voice == tmp_path / "voices" / "x.onnx"
-        assert config.local.stt_model == Path("/m/tiny")
+        assert config.logbook.database == Path("/m/l.db")
 
     def test_overrides_and_types(self, tmp_path: Path) -> None:
         path = tmp_path / "c.toml"

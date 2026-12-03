@@ -5,7 +5,7 @@
 # [all] first: config.txt may end inside a model-specific section such as [cm4].
 [all]
 
-# The onboard 3.5 mm audio is unused: Lucy plays through I2S or USB.
+# The onboard 3.5 mm audio is unused: Lucy plays through a USB speaker.
 dtparam=audio=off
 
 # The Bluetooth radio is unused.

@@ -102,11 +102,6 @@ class TestVolume:
         assert volume.change(QUIETEST) is Phrase.QUIETEST
         assert speaker.volume_db == -12.0
 
-    def test_a_grown_up_can_keep_it_fixed(self) -> None:
-        volume, _ = self.volume(commands=False)
-        assert volume.request("louder please") is None
-        assert self.volume()[0].request("louder please") is LOUDER
-
 
 class TestAdjustVolume:
     def test_changes_the_level_by_that_many_decibels(self) -> None:

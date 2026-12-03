@@ -87,10 +87,6 @@ class Speaker(Protocol):
         """Play every clip queued from now on ``db`` decibels louder (quieter, below 0)."""
         ...
 
-    async def open(self) -> None:
-        """Open the output device ahead of time so the first word is not delayed."""
-        ...
-
     async def close(self) -> None:
         """Release the output device so the amplifier and sound card can idle."""
         ...

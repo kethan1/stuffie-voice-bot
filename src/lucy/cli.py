@@ -1,4 +1,4 @@
-"""Command-line entry point: ``lucy run | say | voices | motors | bench | doctor | setup``."""
+"""Command-line entry point: ``lucy run | say | voices | motors | doctor | setup | setup-card``."""
 
 import argparse
 import asyncio
@@ -38,13 +38,6 @@ def _parser() -> argparse.ArgumentParser:
     motors = commands.add_parser("motors", help="move the beak and body to check the wiring")
     motors.add_argument(
         "--off", action="store_true", help="only stop both motors (run after the service stops)"
-    )
-
-    bench = commands.add_parser("bench", help="measure end-to-end latency without a microphone")
-    bench.add_argument("--question", default="Why do geese fly in a V shape?")
-    bench.add_argument("--rounds", type=int, default=4)
-    bench.add_argument(
-        "--brain", choices=("cloud", "local"), default="cloud", help="which brain to measure"
     )
 
     doctor = commands.add_parser("doctor", help="check hardware, voice, network, and permissions")
@@ -93,14 +86,8 @@ def main(argv: list[str] | None = None) -> int:
                 return asyncio.run(_voices(config))
             case "motors":
                 return asyncio.run(_motors(config, off=args.off))
-            case "bench":
-                from lucy.tools.bench import bench as run_bench
-
-                return asyncio.run(
-                    run_bench(config, args.question, max(1, args.rounds), brain_name=args.brain)
-                )
             case "doctor":
-                from lucy.tools.doctor import doctor as run_doctor
+                from lucy.doctor import doctor as run_doctor
 
                 return asyncio.run(run_doctor(config, config_path, listen=args.listen))
             case "setup":
@@ -112,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as error:
         log.error("%s", error)
         return 78
-    except LucyError as error:  # e.g. bench while offline: one clear line, not a traceback
+    except LucyError as error:  # e.g. voices while offline: one clear line, not a traceback
         log.error("%s: %s", type(error).__name__, error)
         return 1
     except KeyboardInterrupt:
@@ -121,28 +108,18 @@ def main(argv: list[str] | None = None) -> int:
 
 
 async def _say(config: Config, text: str, *, on_device: bool) -> int:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-    from lucy.config import device
-    from lucy.motors import start_motion
-    from lucy.voices import as_goose, build_voice, load_on_device_voice
+    from lucy.assembly import build_voice, load_on_device_voice, open_speaker, start_motion
 
     async with AsyncExitStack() as stack:
         puppeteer = await start_motion(config, stack)  # her beak and body move as she speaks
-        voice = build_voice(config, await asyncio.to_thread(load_on_device_voice, config))
+        on_device_voice = await asyncio.to_thread(load_on_device_voice, config)
+        voice = build_voice(config, on_device_voice, cloud=not on_device)
         stack.push_async_callback(voice.aclose)
-        tts = as_goose(config, voice.on_device) if on_device else voice.tts
-        speaker = SoundDeviceSpeaker(
-            sample_rate=tts.sample_rate,
-            device=device(config.audio.output_device),
-            card=config.audio.speaker_card,
-            latency_s=config.audio.output_latency_s,
-            volume=config.volume,
-            listener=puppeteer,
-        )
+        speaker = open_speaker(config, voice.tts.sample_rate, listener=puppeteer)
         stack.push_async_callback(speaker.close)
-        print(f"voice: {config.tts.voice.stem if on_device else voice.name}")
+        print(f"voice: {voice.name}")
         played = None
-        async with aclosing(tts.stream(text)) as parts:  # streamed, as Lucy speaks
+        async with aclosing(voice.tts.stream(text)) as parts:  # streamed, as Lucy speaks
             async for part in parts:
                 played = speaker.enqueue(part)
         if played is not None:
@@ -163,7 +140,8 @@ async def _setup(config: Config, config_path: Path | None, if_offline: bool, dem
 
 
 async def _motors(config: Config, *, off: bool) -> int:
-    from lucy.motors import exercise, open_motors
+    from lucy.assembly import open_motors
+    from lucy.core.motion import exercise
 
     if not config.motors.enabled:
         print("Lucy has no motors in this config ([motors] enabled = false)")
@@ -182,7 +160,7 @@ async def _motors(config: Config, *, off: bool) -> int:
 
 async def _voices(config: Config) -> int:
     from lucy.adapters.speechify_tts import SpeechifySpeech
-    from lucy.voices import connect_cloud_voice
+    from lucy.assembly import connect_cloud_voice
 
     api = connect_cloud_voice(config)
     if api is None:

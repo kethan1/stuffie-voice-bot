@@ -36,7 +36,7 @@ import heapq
 import itertools
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -379,3 +379,38 @@ def _overlap(when: float, gesture: Sequence[Step], start: float, other: Sequence
     end = when + sum(step.seconds for step in gesture)
     other_end = start + sum(step.seconds for step in other)
     return when < other_end and start < end
+
+
+async def exercise(
+    driver: Motors,
+    motion: MotionSettings,
+    *,
+    repeats: int = 3,
+    report: Callable[[str], None] = print,
+) -> None:
+    """Move each motor on its own, slowly, so the wiring and directions can be checked.
+
+    ``lucy motors`` runs it, and so does setup mode's "Test motors" button, with settings
+    not saved yet.
+    """
+
+    async def run(motor: Motor, power: float, seconds: float, rest_s: float = 0.5) -> None:
+        driver.drive(motor, power)
+        await asyncio.sleep(seconds)
+        driver.drive(motor, 0.0)
+        await asyncio.sleep(rest_s)
+
+    times = {1: "once", 2: "twice"}.get(repeats, f"{repeats} times")
+    report(f"beak: opening wide {times} (the spring should shut it in between)")
+    for _ in range(repeats):
+        await run(Motor.BEAK, motion.beak_max_power, 0.25, 0.4)
+    report(f"beak: opening a little {times} (beak_min_power: it should only just move)")
+    for _ in range(repeats):
+        await run(Motor.BEAK, motion.beak_min_power, 0.25, 0.4)
+    report("body: forward")
+    await run(Motor.BODY, motion.body_power, 0.3)
+    if motion.body_two_way:
+        report("body: backward")
+        await run(Motor.BODY, -motion.body_power, 0.3)
+    driver.sleep()
+    report("done. Swap a motor's two wires at the driver if it moved the wrong way.")

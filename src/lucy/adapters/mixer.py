@@ -7,7 +7,7 @@ on any card that reports decibels. ``amixer`` keeps a level inside the card's ra
 
 ``amixer`` is run rather than linked against: Lucy only changes the volume when she opens
 her speaker or a child asks, and a missing control, card, or program means she cannot change
-that speaker's volume (an I2S amplifier has no mixer).
+that speaker's volume (some cards have no mixer).
 """
 
 import logging

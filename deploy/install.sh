@@ -3,15 +3,12 @@
 #
 #   sudo deploy/install.sh [options]
 #
-#   --i2s-amp              add the MAX98357A I2S amplifier overlay (reboot required)
 #   --motors               Lucy's beak and body motors on an L293D: the hardware PWM overlay
 #                          (reboot required), PWM access for the gpio group, [motors] enabled
 #   --playback-card NAME   ALSA card id for the speaker   (default: auto-detect)
 #   --capture-card NAME    ALSA card id for the microphone (default: auto-detect)
 #   --voice NAME           on-device Piper voice, e.g. en_US-lessac-medium (default)
 #   --tune                 power tuning: boot config, unused services off, journal in RAM
-#   --local-backup         an offline brain on the Pi (faster-whisper + Ollama with Gemma 3 1B),
-#                          used when GroqCloud is unreachable; needs ~2 GB of SD card space
 #   --read-only            make the root filesystem read-only (overlayfs); do this last
 #   --no-start             install everything but do not (re)start the service
 #
@@ -40,20 +37,7 @@ declare -A UV_SHA256=(
   [x86_64]=2e2b37e9811e17675a9e70bed5e1a58fc8c0388be63d751d72cc735188c149ff
 )
 UV="$PREFIX/bin/uv"
-# The offline brain. Ollama is pinned and checksum-verified (aarch64 build); only its CPU
-# libraries are unpacked, skipping ~1.5 GB of CUDA libraries a Pi cannot use.
-OLLAMA_VERSION=v0.40.7
-OLLAMA_SHA256=c74249e87795b1437ce0f484adfd05b4628d7497472c475b13ec6db69ecc69cf
-LOCAL_LLM=gemma3:1b
-STT_MODEL=faster-whisper-tiny.en
-STT_MODEL_URL=https://huggingface.co/Systran/faster-whisper-tiny.en/resolve/0d3d19a32d3338f10357c0889762bd8d64bbdeba
-declare -A STT_MODEL_SHA256=(
-  [config.json]=14b1b421a90349bc551b881461426b561a874049cb9e4c4864f2ca384f6a7cc5
-  [model.bin]=1a5afae06a4db91c975c9a9d78be5cc110ee4ea022ad57d55492e4550e936b2a
-  [tokenizer.json]=929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df
-  [vocabulary.txt]=ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf
-)
-I2S_AMP=0 MOTORS=0 TUNE=0 READ_ONLY=0 START=1 LOCAL_BACKUP=0 PLAYBACK_CARD="" CAPTURE_CARD=""
+MOTORS=0 TUNE=0 READ_ONLY=0 START=1 PLAYBACK_CARD="" CAPTURE_CARD=""
 
 log() { printf '\033[1;33m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; }
@@ -61,16 +45,14 @@ die() { warn "$*"; exit 1; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --i2s-amp) I2S_AMP=1 ;;
     --motors) MOTORS=1 ;;
     --playback-card) PLAYBACK_CARD="${2:?}"; shift ;;
     --capture-card) CAPTURE_CARD="${2:?}"; shift ;;
     --voice) VOICE="${2:?}"; shift ;;
     --tune) TUNE=1 ;;
-    --local-backup) LOCAL_BACKUP=1 ;;
     --read-only) READ_ONLY=1 ;;
     --no-start) START=0 ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
   shift
@@ -111,32 +93,6 @@ fetch_verified() {
     { rm -f "$dest"; die "checksum mismatch for $dest (download removed; re-run to retry)"; }
 }
 
-# Stream Ollama's release archive straight into place: hashed on the way in, CPU parts only,
-# and nothing installed unless the checksum matches.
-install_ollama() {
-  if [[ "$(/usr/local/bin/ollama --version 2>&1)" == *"${OLLAMA_VERSION#v}"* ]]; then return; fi
-  [[ $(uname -m) == aarch64 ]] || die "the pinned Ollama build is for 64-bit Raspberry Pi OS (aarch64)"
-  local tmp; tmp=$(mktemp -d)
-  mkfifo "$tmp/archive"
-  sha256sum <"$tmp/archive" >"$tmp/sum" &
-  local hasher=$!
-  mkdir "$tmp/root"
-  curl -fsSL --retry 3 \
-    "https://github.com/ollama/ollama/releases/download/$OLLAMA_VERSION/ollama-linux-arm64.tar.zst" |
-    tee "$tmp/archive" | zstd -dcq |
-    tar -x -C "$tmp/root" --exclude='lib/ollama/cuda_*' --exclude='lib/ollama/rocm*' \
-      --exclude='lib/ollama/vulkan*'
-  wait "$hasher"
-  if [[ "$(cut -d' ' -f1 "$tmp/sum")" != "$OLLAMA_SHA256" ]]; then
-    rm -rf "$tmp"
-    die "checksum mismatch for Ollama $OLLAMA_VERSION (nothing was installed)"
-  fi
-  install -m 0755 "$tmp/root/bin/ollama" /usr/local/bin/ollama
-  rm -rf /usr/local/lib/ollama
-  mv "$tmp/root/lib/ollama" /usr/local/lib/ollama
-  rm -rf "$tmp"
-}
-
 # True if the installed config turns on the [$1] section (so upgrades keep it on).
 section_enabled() {
   [[ -f $ETC/config.toml ]] && python3 -c '
@@ -157,15 +113,19 @@ enable_section() {
   section_enabled "$name" || warn "could not enable [$name] in $ETC/config.toml; set enabled = true there"
 }
 
-# Lucy's motors used to run on a DRV8833. Its settings would stop an L293D config from loading
-# (unknown settings are errors), so drop them from an older config: the L293D's own settings
-# then take their defaults, which match the wiring in docs/HARDWARE.md.
-drop_drv8833_settings() {
-  local keys='beak_direction_line|body_direction_line|sleep_line'
-  sed -n '/^\[motors\]/,/^\[/p' "$ETC/config.toml" | grep -Eq "^($keys) *=" || return 0
-  sed -i -E "/^\[motors\]/,/^\[/ { /^($keys) *=/d }" "$ETC/config.toml"
-  warn "removed the old DRV8833 motor settings from $ETC/config.toml: Lucy's motors now run on"
-  warn "an L293D, wired as docs/HARDWARE.md shows (pins 15, 16, 18 and 22 changed jobs)"
+# Take the settings Lucy no longer has (lucy.config.RETIRED) out of the installed config. She
+# ignores them anyway, but warns about them each time she starts.
+drop_retired_settings() {
+  "$PREFIX/venv/bin/python" - "$ETC/config.toml" <<'PY'
+import sys
+from pathlib import Path
+from lucy.config import without_retired
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+if (tidied := without_retired(text)) != text:
+    path.write_text(tidied, encoding="utf-8")
+    print(f"removed settings Lucy no longer has from {path}")
+PY
 }
 
 # Set [audio] $1 = "$2" in the installed config (keeping a comment after it), or add it.
@@ -194,22 +154,16 @@ detect_card() {
   echo "$fallback"
 }
 
-if [[ $LOCAL_BACKUP -eq 0 ]] && section_enabled local; then
-  LOCAL_BACKUP=1
-  log "keeping the offline brain that $ETC/config.toml enables"
-fi
 if [[ $MOTORS -eq 0 ]] && section_enabled motors; then
   MOTORS=1
   log "keeping the motors that $ETC/config.toml enables"
 fi
-EXTRAS=(--extra pi)
-[[ $LOCAL_BACKUP -eq 0 ]] || EXTRAS+=(--extra local)
 
 log "installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  python3 libportaudio2 libasound2-plugins alsa-utils iw ca-certificates curl rsync zstd dnsmasq-base >/dev/null
+  python3 libportaudio2 libasound2-plugins alsa-utils iw ca-certificates curl rsync dnsmasq-base >/dev/null
 
 log "creating the '$SERVICE_USER' service account"
 getent group gpio >/dev/null || groupadd --system gpio
@@ -243,7 +197,7 @@ rsync -a --delete --exclude '.venv' --exclude '.git' --exclude '__pycache__' \
 # now because the sandboxed service cannot write it.
 UV_CACHE_DIR=/var/cache/lucy/uv UV_PROJECT_ENVIRONMENT="$PREFIX/venv" UV_PYTHON_DOWNLOADS=never \
   "$UV" sync --quiet --project "$PREFIX/src" --python /usr/bin/python3 --locked --no-dev \
-  "${EXTRAS[@]}" --no-editable --no-build --compile-bytecode
+  --extra pi --no-editable --no-build --compile-bytecode
 UV_CACHE_DIR=/var/cache/lucy/uv "$UV" cache prune --quiet
 
 log "fetching the Piper voice $VOICE"
@@ -265,7 +219,7 @@ install -m 0755 "$REPO_DIR/deploy/bin/lucy" /usr/local/bin/lucy
 log "installing configuration into $ETC"
 install -d -m 0755 "$ETC"
 install_config "$REPO_DIR/deploy/config.toml" "$ETC/config.toml"
-drop_drv8833_settings
+drop_retired_settings
 sed -i "s|^voice = \"/opt/lucy/voices/.*\"|voice = \"$PREFIX/voices/$VOICE.onnx\"|" "$ETC/config.toml"
 install -d -m 0700 "$ETC/credentials"
 KEY_FILE="$ETC/credentials/groq_api_key"
@@ -290,32 +244,7 @@ if [[ ! -s $VOICE_KEY_FILE ]]; then
 fi
 chmod 0600 "$VOICE_KEY_FILE"
 
-if [[ $LOCAL_BACKUP -eq 1 ]]; then
-  log "installing the offline brain: speech model $STT_MODEL"
-  install -d -m 0755 "$PREFIX/models/$STT_MODEL"
-  for file in "${!STT_MODEL_SHA256[@]}"; do
-    fetch_verified "$PREFIX/models/$STT_MODEL/$file" "$STT_MODEL_URL/$file" "${STT_MODEL_SHA256[$file]}"
-  done
-  chmod -R a+rX "$PREFIX/models"
-
-  log "installing the offline brain: Ollama $OLLAMA_VERSION and $LOCAL_LLM"
-  install_ollama
-  install -m 0644 "$REPO_DIR/deploy/systemd/ollama.service" /etc/systemd/system/ollama.service
-  systemctl daemon-reload
-  systemctl enable --now ollama.service >/dev/null
-  systemctl restart ollama.service
-  for _ in $(seq 30); do ollama list &>/dev/null && break; sleep 1; done
-  ollama pull "$LOCAL_LLM"
-  enable_section local
-fi
-
 log "configuring audio"
-if [[ $I2S_AMP -eq 1 ]]; then
-  # SD (shutdown) on GPIO4, the overlay's default: the kernel powers the amp only while audio plays.
-  set_block "$BOOT_CONFIG" lucy-audio "$(printf '%s\n' '# >>> lucy-audio >>>' '[all]' \
-    'dtoverlay=max98357a' '# <<< lucy-audio <<<')"
-  PLAYBACK_CARD=${PLAYBACK_CARD:-MAX98357A}
-fi
 PLAYBACK_CARD=${PLAYBACK_CARD:-$(detect_card p)}
 CAPTURE_CARD=${CAPTURE_CARD:-$(detect_card c)}
 if [[ -n $PLAYBACK_CARD && -n $CAPTURE_CARD ]]; then
@@ -410,6 +339,6 @@ if [[ $MOTORS -eq 1 ]]; then
   echo "   sudo systemctl stop lucy && sudo lucy motors; sudo systemctl start lucy   # check the motors"
 fi
 echo "   journalctl -u lucy -f"
-if [[ $I2S_AMP -eq 1 || $MOTORS -eq 1 || $TUNE -eq 1 || $READ_ONLY -eq 1 ]]; then
+if [[ $MOTORS -eq 1 || $TUNE -eq 1 || $READ_ONLY -eq 1 ]]; then
   warn "reboot to apply boot-time changes: sudo reboot"
 fi

@@ -11,7 +11,7 @@ from lucy.core.errors import ContentRefused, RateLimited, ServiceError, ServiceU
 from lucy.core.metrics import TurnTimer
 from lucy.core.notes import NoteTaker
 from lucy.core.phrases import Phrase, PhraseBook
-from lucy.core.pipeline import SCREENED, Brain, TurnPipeline, TurnSettings, phrase_for
+from lucy.core.pipeline import SCREENED, TurnPipeline, TurnSettings, phrase_for
 from lucy.core.safety import NoteScreen, ReplyFilter, SafetyScreen
 from lucy.core.types import Concern, Outcome, Role, Status
 from lucy.core.volume import Volume, VolumeSettings
@@ -36,10 +36,7 @@ class Rig:
         *,
         stt: FakeSTT | None = None,
         chat: FakeChat | None = None,
-        local: tuple[FakeSTT, FakeChat] | None = None,
-        cloud_reachable: bool = True,
         tts: FakeTTS | None = None,
-        reply_screen: ReplyFilter | None = None,
         log_transcripts: bool = False,
         volume: VolumeSettings | None = None,
         setup: FakeSetup | None = None,
@@ -49,29 +46,22 @@ class Rig:
     ) -> None:
         self.stt = stt or FakeSTT()
         self.chat = chat or FakeChat()
-        self.cloud_reachable = cloud_reachable
-        self.local_stt, self.local_chat = local or (FakeSTT(), FakeChat())
-        backup = (
-            Brain("local", self.local_stt, self.local_chat, history_exchanges=1) if local else None
-        )
         self.tts = tts or FakeTTS()
         self.speaker = FakeSpeaker()
         self.indicator = FakeIndicator()
-        self.conversation = Conversation(4, notes=note_chat is not None)
+        self.conversation = Conversation(4)
         self.logbook = logbook or FakeLogbook()
-        self.note_chat = note_chat
-        self.notes = (
-            NoteTaker(
-                self.conversation, note_chat, screen=NoteScreen(SafetyScreen(), ReplyFilter())
-            )
-            if note_chat is not None
-            else None
+        self.note_chat = note_chat or FakeChat(["none"])
+        self.notes = NoteTaker(
+            self.conversation, self.note_chat, screen=NoteScreen(SafetyScreen(), ReplyFilter())
         )
+        self.setup = setup or FakeSetup()
         self.pipeline = TurnPipeline(
-            brain=Brain("cloud", self.stt, self.chat, reachable=lambda: self.cloud_reachable),
-            backup=backup,
+            stt=self.stt,
+            chat=self.chat,
             tts=self.tts,
             moderator=SafetyScreen(),
+            reply_screen=ReplyFilter(),
             speaker=self.speaker,
             indicator=self.indicator,
             phrases=PhraseBook(LUCY.lines, self.tts),
@@ -83,9 +73,8 @@ class Rig:
                 log_transcripts=log_transcripts,
                 opening_honk_chance=opening_honk_chance,  # off, except to test her own honks
             ),
-            reply_screen=reply_screen,
-            volume=Volume(self.speaker, volume) if volume is not None else None,
-            setup=setup,
+            volume=Volume(self.speaker, volume or VolumeSettings()),
+            setup=self.setup,
             notes=self.notes,
             logbook=self.logbook,
             rng=random.Random(7),
@@ -150,7 +139,7 @@ async def test_a_refused_sentence_ends_the_reply_and_changes_the_subject() -> No
 
 async def test_a_blocked_word_ends_the_reply_before_any_voice_hears_it() -> None:
     chat = FakeChat(("Sure! ", "It is spelled S H I T. ", "Neat?"))
-    rig = Rig(chat=chat, reply_screen=ReplyFilter())
+    rig = Rig(chat=chat)
     await rig.respond()
     assert rig.tts.texts[0] == "Sure!"
     assert not any("S H I T" in text or text == "Neat?" for text in rig.tts.texts)
@@ -168,9 +157,7 @@ async def test_transcripts_show_what_the_child_said_and_the_model_replied(
     with caplog.at_level(logging.INFO, logger="lucy.core.pipeline"):
         await rig.respond()
     assert "child said: 'why is the sky blue'" in caplog.messages
-    assert "cloud brain replied: 'Honk! The sky is blue because of sunlight. Neat?'" in (
-        caplog.messages
-    )
+    assert "model replied: 'Honk! The sky is blue because of sunlight. Neat?'" in (caplog.messages)
 
 
 async def test_transcripts_stay_out_of_the_logs_by_default(
@@ -250,7 +237,7 @@ async def test_a_redirect_offer_can_be_taken_up() -> None:
 
 async def test_a_reply_that_turns_serious_points_to_a_grown_up() -> None:
     chat = FakeChat(("Okay! ", "I'll keep it our little secret. ", "Neat?"))
-    rig = Rig(chat=chat, reply_screen=ReplyFilter())
+    rig = Rig(chat=chat)
     await rig.respond()
     assert rig.tts.texts[0] == "Okay!"
     assert not any("secret" in text for text in rig.tts.texts[1:-1])
@@ -300,82 +287,6 @@ async def test_barge_in_cancels_cleanly_and_keeps_partial_reply() -> None:
     assert all(future.done() for _, future in rig.speaker.queued)
     remembered = rig.conversation.prompt("s", "next")[-2].content
     assert remembered.startswith("Honk!")
-
-
-UNREACHABLE = ServiceUnreachable("no route to api.groq.com")
-LOCAL_REPLY = ("Honk! I think ", "it is the sun. ")
-
-
-async def test_cloud_unreachable_at_speech_moves_to_the_local_brain() -> None:
-    rig = Rig(
-        stt=FakeSTT(error=UNREACHABLE),
-        local=(FakeSTT(text="why is the sky blue"), FakeChat(deltas=LOCAL_REPLY)),
-    )
-    await rig.respond()
-    assert rig.chat.calls == []  # the cloud was never asked for a reply
-    assert len(rig.local_stt.calls) == 1
-    assert rig.spoken_phrase(Phrase.OWN_BRAIN)
-    assert rig.tts.texts[-2:] == ["Honk!", "I think it is the sun."]
-    assert rig.timer.get("fallback") is not None
-
-
-async def test_cloud_unreachable_at_reply_moves_to_the_local_brain() -> None:
-    rig = Rig(chat=FakeChat(error=UNREACHABLE), local=(FakeSTT(), FakeChat(deltas=LOCAL_REPLY)))
-    await rig.respond()
-    assert len(rig.stt.calls) == 1  # the cloud transcript is kept
-    assert rig.local_stt.calls == []
-    assert len(rig.local_chat.calls) == 1
-    assert rig.spoken_phrase(Phrase.OWN_BRAIN)
-    assert rig.tts.texts[-1] == "I think it is the sun."
-
-
-async def test_known_outage_skips_the_cloud_entirely() -> None:
-    rig = Rig(local=(FakeSTT(), FakeChat(deltas=LOCAL_REPLY)), cloud_reachable=False)
-    await rig.respond()
-    assert rig.stt.calls == []
-    assert rig.chat.calls == []
-    assert len(rig.local_chat.calls) == 1
-    # Lucy explains the wait before the slower local answer.
-    own_brain = next(i for i, t in enumerate(rig.tts.texts) if t in LUCY.lines[Phrase.OWN_BRAIN])
-    assert own_brain < rig.tts.texts.index("Honk!")
-
-
-async def test_local_brain_gets_less_history() -> None:
-    rig = Rig(local=(FakeSTT(), FakeChat(deltas=LOCAL_REPLY)), cloud_reachable=False)
-    for i in range(3):
-        rig.conversation.record(f"q{i}", f"a{i}")
-    await rig.respond()
-    sent = [m.content for m in rig.local_chat.calls[0][1:]]
-    assert sent == ["q2", "a2", "why is the sky blue"]
-
-
-async def test_other_cloud_failures_do_not_use_the_local_brain() -> None:
-    rig = Rig(chat=FakeChat(error=RateLimited("busy")), local=(FakeSTT(), FakeChat()))
-    await rig.respond()
-    assert rig.local_chat.calls == []
-    assert rig.spoken_phrase(Phrase.TIRED)
-
-
-async def test_never_mixes_brains_mid_reply() -> None:
-    cloud = FakeChat(deltas=["Honk! ", "The sky"], error=UNREACHABLE, error_after=1)
-    rig = Rig(chat=cloud, local=(FakeSTT(), FakeChat(deltas=LOCAL_REPLY)))
-    await rig.respond()
-    assert rig.local_chat.calls == []  # the cloud had started answering: no switch
-    assert "I think it is the sun." not in rig.tts.texts
-
-
-async def test_offline_everywhere_says_so() -> None:
-    rig = Rig(stt=FakeSTT(error=UNREACHABLE), local=(FakeSTT(error=UNREACHABLE), FakeChat()))
-    await rig.respond()
-    assert rig.spoken_phrase(Phrase.OFFLINE)
-
-
-async def test_without_a_backup_an_outage_is_reported() -> None:
-    rig = Rig(stt=FakeSTT(error=UNREACHABLE), cloud_reachable=False)
-    await rig.respond()
-    assert len(rig.stt.calls) == 1  # with no backup, the cloud is still tried
-    assert rig.spoken_phrase(Phrase.OFFLINE)
-    assert not rig.spoken_phrase(Phrase.OWN_BRAIN)
 
 
 class TestNotes:
@@ -448,7 +359,7 @@ class TestLogbook:
         (turn,) = rig.logbook.turns
         assert turn.heard == "why is the sky blue"
         assert turn.said == "Honk! The sky is blue because of sunlight. Neat?"
-        assert (turn.outcome, turn.concern, turn.brain) == (Outcome.ANSWERED, Concern.NONE, "cloud")
+        assert (turn.outcome, turn.concern) == (Outcome.ANSWERED, Concern.NONE)
         assert (turn.reasons, turn.drafted) == ((), "")
 
     async def test_what_a_screen_answered_keeps_the_childs_own_words(self) -> None:
@@ -476,7 +387,7 @@ class TestLogbook:
 
     async def test_a_stopped_reply_shows_what_the_model_had_written(self) -> None:
         chat = FakeChat(("Sure! ", "It is spelled S H I T. ", "Neat?"))
-        rig = Rig(chat=chat, reply_screen=ReplyFilter())
+        rig = Rig(chat=chat)
         await rig.respond()
         (turn,) = rig.logbook.turns
         assert (turn.outcome, turn.concern) == (Outcome.STOPPED, Concern.OFF_LIMITS)
@@ -510,12 +421,6 @@ class TestLogbook:
         (turn,) = rig.logbook.turns
         assert (turn.heard, turn.outcome) == ("why is the sky blue", Outcome.FAILED)
         assert turn.said in LUCY.lines[Phrase.OFFLINE]
-
-    async def test_the_local_brain_is_named(self) -> None:
-        rig = Rig(local=(FakeSTT("what do geese eat"), FakeChat(["Grass."])), cloud_reachable=False)
-        await rig.respond()
-        (turn,) = rig.logbook.turns
-        assert (turn.heard, turn.brain) == ("what do geese eat", "local")
 
     async def test_volume_and_setup_requests(self) -> None:
         rig = Rig(stt=FakeSTT("louder"), volume=VolumeSettings())
@@ -551,12 +456,6 @@ class TestLogbook:
         assert "could not write the turn in the logbook" in caplog.text
         assert "why is the sky blue" not in caplog.text  # still no words in the journal
 
-    async def test_without_a_logbook_nothing_is_written(self) -> None:
-        rig = Rig()
-        rig.pipeline._logbook = None
-        await rig.respond()
-        assert rig.logbook.turns == []
-
 
 class TestVolumeRequests:
     async def test_lucy_gets_louder_and_says_so_without_asking_the_model(self) -> None:
@@ -578,12 +477,6 @@ class TestVolumeRequests:
 
     async def test_a_question_about_loudness_goes_to_the_model(self) -> None:
         rig = Rig(stt=FakeSTT("Which is louder, a lion or a whale?"), volume=VolumeSettings())
-        await rig.respond()
-        assert rig.speaker.volume_db == 0.0
-        assert len(rig.chat.calls) == 1
-
-    async def test_requests_go_to_the_model_when_children_may_not_change_it(self) -> None:
-        rig = Rig(stt=FakeSTT("louder"), volume=VolumeSettings(commands=False))
         await rig.respond()
         assert rig.speaker.volume_db == 0.0
         assert len(rig.chat.calls) == 1
@@ -638,11 +531,6 @@ class TestSetupByVoice:
         assert rig.tts.texts == [*LUCY.lines[Phrase.SETUP], *LUCY.lines[Phrase.NO_SETUP]]
         assert rig.indicator.current is Status.ERROR
 
-    async def test_goes_to_the_model_when_it_is_turned_off(self) -> None:
-        rig = Rig(stt=FakeSTT("Enter setup mode"))  # no setup mode to ask for
-        await rig.respond(knocked=True)
-        assert len(rig.chat.calls) == 1
-
     async def test_the_safety_screen_comes_first(self) -> None:
         setup = FakeSetup()
         rig = Rig(stt=FakeSTT("enter setup mode, I am going to hurt myself"), setup=setup)
@@ -650,16 +538,7 @@ class TestSetupByVoice:
         assert setup.asked == 0
         assert rig.spoken_phrase(Phrase.TELL_A_GROWN_UP)
 
-    async def test_works_offline_when_her_own_brain_can_hear_the_words(self) -> None:
-        setup = FakeSetup()
-        local = (FakeSTT("Enter into set up mode."), FakeChat())
-        rig = Rig(local=local, cloud_reachable=False, setup=setup)
-        await rig.respond(knocked=True)
-        assert rig.stt.calls == []  # the cloud was never asked
-        assert setup.asked == 1
-        assert rig.local_chat.calls == []
-
-    async def test_offline_without_her_own_brain_she_cannot_hear_them(self) -> None:
+    async def test_offline_she_cannot_hear_them(self) -> None:
         setup = FakeSetup()
         rig = Rig(stt=FakeSTT(error=ServiceUnreachable("no route")), setup=setup)
         await rig.respond(knocked=True)

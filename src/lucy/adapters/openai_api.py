@@ -1,7 +1,7 @@
 """A lean client for OpenAI-compatible REST APIs (GroqCloud by default).
 
-Groq, OpenAI, and a local Ollama server all speak this protocol, so swapping
-providers is a configuration change (``api.base_url`` and model names). The
+Groq, OpenAI, and others speak this protocol, so swapping providers is a
+configuration change (``api.base_url`` and model names). The
 same client also carries Lucy's cloud voice (Speechify), which is plain JSON
 over HTTPS with a Bearer key too.
 
@@ -16,8 +16,8 @@ Latency choices:
 
 Reachability: once a connection attempt fails, the client reports itself as
 unreachable (:meth:`ApiClient.reachable`) until some request gets *any* HTTP
-response again. Turns therefore go straight to Lucy's local brain instead of
-waiting on a connect timeout each time. While unreachable, every button press
+response again. Lucy's notes and her cloud voice therefore skip it at once instead
+of waiting on a connect timeout each time. While unreachable, every button press
 sends a probe, so recovery is noticed as soon as the network returns.
 
 Every httpx failure is translated into a :mod:`lucy.core.errors` type here,

@@ -473,13 +473,6 @@ class SafetyScreen:
         return ALLOWED
 
 
-class AllowAll:
-    """Moderator used when screening is disabled in the configuration."""
-
-    async def assess(self, text: str) -> Assessment:
-        return ALLOWED
-
-
 # -- What Lucy is about to say ----------------------------------------------------------------
 
 # Phrases Lucy must not say even though every word in them is innocent.
@@ -540,7 +533,7 @@ class ReplyFilter:
     The prompt and the model's safety training keep almost every reply clean, but a model can
     still be talked into spelling a swear word one letter at a time, or define a grown-up word
     it was told to leave alone. The cloud voice screens what it speaks, but the on-device voice
-    and the offline brain have no screen of their own. This one runs on the Pi, on every
+    has no screen of its own. This one runs on the Pi, on every
     sentence, before any voice sees it.
     """
 

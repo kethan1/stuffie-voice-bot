@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 
 from lucy.adapters.motors import HBridge, L293d, SysfsPwm, open_l293d
+from lucy.assembly import start_motion
 from lucy.config import Config, ConfigError, load_config
 from lucy.core.motion import Puppeteer
 from lucy.core.types import Motor
-from lucy.motors import start_motion
 
 
 class FakePwm:
@@ -308,7 +308,7 @@ class TestMotorConfig:
 
 class TestDoctor:
     def test_checks_all_four_inputs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        from lucy.tools import doctor
+        from lucy import doctor
 
         checked: list[tuple[int, str]] = []
         monkeypatch.setattr(

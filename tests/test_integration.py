@@ -15,15 +15,11 @@ import pytest
 from lucy.adapters.cloud import ChatModelSpec, StreamingChat, WhisperTranscriber
 from lucy.adapters.openai_api import ApiClient
 from lucy.adapters.piper_tts import PiperSpeech
-from lucy.core.conversation import Conversation
 from lucy.core.goose_voice import GooseVoice, pitch_ratio
 from lucy.core.metrics import TurnTimer
-from lucy.core.phrases import PhraseBook
-from lucy.core.pipeline import Brain, TurnPipeline, TurnSettings
-from lucy.core.safety import SafetyScreen
+from lucy.core.pipeline import TurnSettings
 from lucy.core.speech import render
-from lucy.persona import LUCY
-from tests.fakes import FakeIndicator, FakeSpeaker, tone
+from tests.fakes import FakeSpeaker, make_pipeline, tone
 
 VOICE = os.environ.get("LUCY_TEST_VOICE")
 pytestmark = pytest.mark.skipif(not VOICE, reason="set LUCY_TEST_VOICE to a Piper .onnx voice")
@@ -44,19 +40,11 @@ async def test_full_turn_with_real_voice() -> None:
     tts = PiperSpeech(Path(VOICE), threads=2)
     api = ApiClient("https://api.test/openai/v1", "sk", transport=httpx.MockTransport(groq))
     speaker = FakeSpeaker()
-    pipeline = TurnPipeline(
-        brain=Brain(
-            "cloud",
-            WhisperTranscriber(api, model="whisper-large-v3-turbo", language="en"),
-            StreamingChat(api, ChatModelSpec("openai/gpt-oss-20b")),
-        ),
+    pipeline = make_pipeline(
+        stt=WhisperTranscriber(api, model="whisper-large-v3-turbo", language="en"),
+        chat=StreamingChat(api, ChatModelSpec("openai/gpt-oss-20b")),
         tts=tts,
-        moderator=SafetyScreen(),
         speaker=speaker,
-        indicator=FakeIndicator(),
-        phrases=PhraseBook(LUCY.lines, tts),
-        conversation=Conversation(2),
-        system_prompt=LUCY.system_prompt,
         settings=TurnSettings(),
     )
     timer = TurnTimer()
@@ -99,67 +87,3 @@ async def test_the_goose_voice_keeps_her_pace() -> None:
             assert as_a_goose == pytest.approx(usual, rel=0.06)
     finally:
         plain.close()
-
-
-STT_MODEL = os.environ.get("LUCY_TEST_STT_MODEL")
-
-
-@pytest.mark.skipif(not STT_MODEL, reason="set LUCY_TEST_STT_MODEL to a faster-whisper model")
-async def test_offline_turn_uses_the_local_brain() -> None:
-    from lucy.adapters.local_stt import FasterWhisperTranscriber
-    from lucy.tools.bench import resample
-
-    assert VOICE is not None
-    assert STT_MODEL is not None
-
-    def no_network(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("Temporary failure in name resolution", request=request)
-
-    asked: list[str] = []
-
-    def ollama(request: httpx.Request) -> httpx.Response:
-        asked.append(json.loads(request.read())["messages"][-1]["content"])
-        events = [{"choices": [{"delta": {"content": p}}]} for p in ["Honk! ", "They like warmth."]]
-        body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
-        return httpx.Response(200, content=body.encode())
-
-    tts = PiperSpeech(Path(VOICE), threads=2)
-    cloud_api = ApiClient(
-        "https://api.test/openai/v1", "sk", transport=httpx.MockTransport(no_network)
-    )
-    local_api = ApiClient(
-        "http://127.0.0.1:11434/v1", "ollama", transport=httpx.MockTransport(ollama)
-    )
-    local_stt = FasterWhisperTranscriber(Path(STT_MODEL), threads=2)
-    speaker = FakeSpeaker()
-    pipeline = TurnPipeline(
-        brain=Brain(
-            "cloud",
-            WhisperTranscriber(cloud_api, model="whisper-large-v3-turbo", language="en"),
-            StreamingChat(cloud_api, ChatModelSpec("openai/gpt-oss-20b")),
-            reachable=cloud_api.reachable,
-        ),
-        backup=Brain("local", local_stt, StreamingChat(local_api, ChatModelSpec("gemma3:1b"))),
-        tts=tts,
-        moderator=SafetyScreen(),
-        speaker=speaker,
-        indicator=FakeIndicator(),
-        phrases=PhraseBook(LUCY.lines, tts),
-        conversation=Conversation(2),
-        system_prompt=LUCY.system_prompt,
-        settings=TurnSettings(),
-    )
-    question = resample(await render(tts, "Why do geese fly south in the winter?"), 16_000)
-    try:
-        await pipeline.respond(question, TurnTimer())
-        assert not cloud_api.reachable()  # remembered: the next turn skips the cloud
-        await pipeline.respond(question, TurnTimer())
-    finally:
-        await cloud_api.aclose()
-        await local_api.aclose()
-        local_stt.close()
-        tts.close()
-    assert len(asked) == 2
-    assert "geese" in asked[0].lower()
-    # Each turn: "thinking with my own brain", then "Honk!" and "They like warmth."
-    assert len([clip for clip in speaker.played if any(clip.data)]) == 6

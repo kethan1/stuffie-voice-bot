@@ -5,11 +5,10 @@
 | Part | Notes |
 |---|---|
 | Raspberry Pi 4 Model B, 4 GB | Fit a small heatsink: it lives inside a plush. |
-| 32 GB microSD, A1 or A2 rated | A1/A2 cards handle small random reads/writes far better. The optional offline brain (`--local-backup`) needs about 2 GB more, and loads faster from a fast card. |
+| 32 GB microSD, A1 or A2 rated | A1/A2 cards handle small random reads/writes far better. |
 | USB mini microphone | Plug-and-play. Ideally one that supports 16 kHz natively (`arecord --dump-hw-params -D hw:CARD=<id>`). |
-| MAX98357A I2S amplifier breakout + 3 W, 4 Ω speaker | Loud, efficient, and gated by the kernel when idle. A USB speaker also works. |
+| USB speaker | Plug-and-play, powered from the USB port. One with a hardware volume control (`amixer -c <id> scontrols` lists one) lets children change her volume (OPERATIONS.md, "Tuning"). |
 | Momentary push button | Sewn into the wing. A 12 mm tactile switch or a soft "squeeze" switch. |
-| 5 mm LED + 330 Ω resistor (optional) | Status light, e.g. behind an eye. |
 | L293D dual H-bridge motor driver (16-pin DIP) | Drives the beak and body motors from their own battery. It reads the Pi's 3.3 V signals as high, and has its motor diodes built in (the "D"; a plain L293 would need eight more). |
 | 2 small DC gear motors (6 V, e.g. N20 or TT) | One pushes the beak open against a spring, one wiggles the body. The stall current must be under 0.6 A, the L293D's limit per motor. |
 | Motor battery: 6 × AA NiMH (7.2 V) in a holder with a switch | Motor power only (the L293D's VCC2, 4.5–36 V). The L293D loses about 2 V inside itself, so the motors get about 5 V. The Pi keeps its own supply, so a motor starting up can never brown it out. |
@@ -26,15 +25,7 @@ pin** (what you count on the board).
 |---|---|---|
 | Button, one leg | GPIO17 (pin 11) | Internal pull-up is enabled by Lucy, so no resistor is needed |
 | Button, other leg | GND (pin 9) | |
-| LED anode (+, long leg) via 330 Ω | GPIO27 (pin 13) | |
-| LED cathode (−) | GND (pin 14) | |
-| MAX98357A VIN | 5 V (pin 2) | |
-| MAX98357A GND | GND (pin 6) | |
-| MAX98357A BCLK | GPIO18 (pin 12) | I2S bit clock |
-| MAX98357A LRC | GPIO19 (pin 35) | I2S word select |
-| MAX98357A DIN | GPIO21 (pin 40) | I2S data |
-| MAX98357A SD | GPIO4 (pin 7) | Shutdown pin: the kernel turns the amp on only while audio plays |
-| MAX98357A GAIN | leave unconnected | 9 dB default; tie to GND for 12 dB if Lucy is too quiet |
+| USB speaker | any USB port | |
 | USB microphone | any USB port | |
 | L293D 1,2EN (chip pin 1) | GPIO12 (pin 32) | Beak speed: hardware PWM channel 0 |
 | L293D 1A (chip pin 2) | GPIO22 (pin 15) | Beak forward (opens it) |
@@ -49,13 +40,13 @@ pin** (what you count on the board).
 | Body motor | L293D 3Y, 4Y (chip pins 11, 14) | |
 
 ```
-                    3V3  (1) (2)  5V ──────── MAX98357A VIN
+                    3V3  (1) (2)  5V
                          (3) (4)  5V ──────── L293D VCC1 (chip pin 16)
-                         (5) (6)  GND ─────── MAX98357A GND
-         amp SD ─ GPIO4  (7) (8)
+                         (5) (6)  GND
+                         (7) (8)
          button ─ GND    (9) (10)
-         button ─ GPIO17 (11) (12) GPIO18 ─── MAX98357A BCLK
-            LED ─ GPIO27 (13) (14) GND ────── LED cathode
+         button ─ GPIO17 (11) (12)
+                         (13) (14)
       L293D 1A ─ GPIO22 (15) (16) GPIO23 ─── L293D 2A
                          (17) (18) GPIO24 ─── L293D 3A
                          (19) (20)
@@ -63,22 +54,19 @@ pin** (what you count on the board).
                          ...
                          (31) (32) GPIO12 ─── L293D 1,2EN (beak PWM)
    L293D 3,4EN ─ GPIO13 (33) (34) GND ────── L293D GND (+ motor battery −)
-        amp LRC ─ GPIO19 (35) (36)
-                         ...  (40) GPIO21 ─── MAX98357A DIN
 ```
 
-Then install with `sudo deploy/install.sh --i2s-amp --motors --tune` and
-reboot. The installer adds `dtoverlay=max98357a` (the amplifier) and
-`dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4` (the motors' hardware PWM)
-to `/boot/firmware/config.txt`, and turns on `[motors]` in
-`/etc/lucy/config.toml`. Check that the card appeared with `aplay -l` (look
-for `MAX98357A`), and that the PWM did with `ls /sys/class/pwm` (`pwmchip0`).
+Then install with `sudo deploy/install.sh --motors --tune` and reboot. The
+installer adds `dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4` (the
+motors' hardware PWM) to `/boot/firmware/config.txt`, and turns on `[motors]`
+in `/etc/lucy/config.toml`. Check that the PWM appeared with
+`ls /sys/class/pwm` (`pwmchip0`).
 
-Using a USB speaker instead: skip `--i2s-amp`. The installer picks USB sound
-cards automatically, or pass `--playback-card <id>` (see `aplay -l`). A USB
-speaker can later be swapped for another, or moved to another port, without
-re-installing: when the configured card is missing, Lucy uses whichever USB
-speaker is plugged in.
+The installer picks the USB speaker and microphone automatically, or pass
+`--playback-card <id>` and `--capture-card <id>` (see `aplay -l` and
+`arecord -l`). A USB speaker can later be swapped for another, or moved to
+another port, without re-installing: when the configured card is missing,
+Lucy uses whichever USB speaker is plugged in. The same goes for the mic.
 
 ## Motors
 
@@ -130,14 +118,11 @@ beak shut. When wiring it:
 * **It has no sleep mode.** With both enable pins low the outputs are off and
   nothing moves, but the chip still draws a little from the Pi's 5 V and from
   the motor battery. Switch the motor battery off when Lucy is put away.
-* Pin 1 of the chip is next to the notch (or dot) on its top. Upgrading from a
-  DRV8833? `deploy/install.sh` removes its old settings from
-  `/etc/lucy/config.toml`; rewire to the table above.
+* Pin 1 of the chip is next to the notch (or dot) on its top.
 
 **The PWM channels** come from the Pi's PWM hardware, so the onboard 3.5 mm
 audio must stay off (`dtparam=audio=off`, which `--tune` sets): it uses the
-same hardware. GPIO12 and GPIO13 are not used by the I2S amplifier
-(GPIO18/19/21), so the two never clash.
+same hardware.
 
 **Safety.** Software keeps the motors gentle. Power is capped, no motor runs
 longer than `max_hold_s` (2 s) without a rest, nothing moves while the wing is

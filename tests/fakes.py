@@ -7,9 +7,16 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 import numpy as np
 
 from lucy.core.audio import Pcm
+from lucy.core.conversation import Conversation
 from lucy.core.metrics import TurnTimer
-from lucy.core.phrases import Phrase
+from lucy.core.notes import NoteTaker
+from lucy.core.phrases import Phrase, PhraseBook
+from lucy.core.pipeline import TurnPipeline, TurnSettings
+from lucy.core.ports import ChatModel, SetupStarter, SpeechToText, TextToSpeech, TurnLog
+from lucy.core.safety import ReplyFilter, SafetyScreen
 from lucy.core.types import ButtonEvent, Message, Motor, PowerMode, Status, TurnRecord
+from lucy.core.volume import Volume, VolumeSettings
+from lucy.persona import LUCY
 
 RATE = 1_000  # tiny sample rate keeps fake audio cheap
 
@@ -298,7 +305,7 @@ class FakeLogbook:
 
 
 class FakeSetup:
-    """Stands in for setup mode as Lucy asks for it (lucy.app.SetupHandover)."""
+    """Stands in for setup mode as Lucy asks for it (lucy.setup.handover.SetupHandover)."""
 
     def __init__(self, *, available: bool = True, starts: bool = True) -> None:
         self.available = available
@@ -308,3 +315,37 @@ class FakeSetup:
     async def start(self) -> bool:
         self.asked += 1
         return self.starts
+
+
+def make_pipeline(
+    *,
+    stt: SpeechToText,
+    chat: ChatModel,
+    tts: TextToSpeech,
+    speaker: "FakeSpeaker | None" = None,
+    indicator: "FakeIndicator | None" = None,
+    conversation: Conversation | None = None,
+    logbook: TurnLog | None = None,
+    setup: SetupStarter | None = None,
+    settings: TurnSettings | None = None,
+) -> TurnPipeline:
+    """A real turn pipeline with Lucy's real screens and lines, and fakes for the rest."""
+    conversation = conversation or Conversation(4)
+    speaker = speaker or FakeSpeaker()
+    return TurnPipeline(
+        stt=stt,
+        chat=chat,
+        tts=tts,
+        moderator=SafetyScreen(),
+        reply_screen=ReplyFilter(),
+        speaker=speaker,
+        indicator=indicator or FakeIndicator(),
+        phrases=PhraseBook(LUCY.lines, tts),
+        conversation=conversation,
+        notes=NoteTaker(conversation, FakeChat(["none"])),
+        logbook=logbook or FakeLogbook(),
+        volume=Volume(speaker, VolumeSettings()),
+        setup=setup or FakeSetup(available=False),
+        system_prompt=LUCY.system_prompt,
+        settings=settings or TurnSettings(opening_honk_chance=0.0),
+    )

@@ -32,18 +32,16 @@ Usage is shown at <https://platform.speechify.ai/usage>.
 ```bash
 sudo apt-get install -y git
 git clone <this repository> lucy && cd lucy
-sudo deploy/install.sh --i2s-amp --motors --tune   # paste the API keys when asked
+sudo deploy/install.sh --motors --tune   # paste the API keys when asked
 sudo reboot
 ```
 
 | Option | Use it when |
 |---|---|
-| `--i2s-amp` | You wired the MAX98357A amplifier |
 | `--motors` | You wired the beak and body motors to an L293D (HARDWARE.md, "Motors"). Adds the hardware PWM overlay, lets the `gpio` group use PWM, and turns on `[motors]` |
 | `--playback-card ID`, `--capture-card ID` | Auto-detection picked the wrong sound card (`aplay -l`, `arecord -l`). Written to `audio.speaker_card`/`audio.microphone_card` and `/etc/asound.conf`; when that card is unplugged, Lucy uses any other USB speaker (or mic) that is plugged in |
 | `--voice en_US-hfc_female-medium` | You want a different on-device (backup) Piper voice |
 | `--tune` | Always, for a finished toy: boot-time power savings, unused services off, journal in RAM |
-| `--local-backup` | You want Lucy to keep answering when GroqCloud is unreachable (no Wi-Fi, school firewall, outage). Installs Ollama with Gemma 3 1B and an on-device speech model: about 2 GB of SD card space and a ~2.5 GB one-time download. Answers offline take several seconds. |
 | `--read-only` | Last step, once everything works: protects the SD card from sudden power loss |
 
 Wherever NetworkManager runs (Raspberry Pi OS Bookworm and later), the installer
@@ -70,7 +68,6 @@ sudo lucy say --on-device "Honk! Can you hear me?"  # her backup voice on the Pi
 sudo lucy voices                   # other cloud voices, with links to listen to them
 sudo systemctl stop lucy && sudo lucy run --keyboard   # Enter to talk, Enter to stop; Ctrl-C quits
 sudo systemctl start lucy
-sudo lucy bench                    # latency breakdown, measured on this Pi
 ```
 
 With motors (`--motors`), check them before closing the plush. Each motor
@@ -87,30 +84,25 @@ sudo systemctl start lucy
 Then tune `[motors.motion]` in `/etc/lucy/config.toml` (section 7), or from a phone in
 setup mode (section 5), which can try the numbers before saving them.
 
-`lucy bench` prints each stage measured from the button release. If
+Every turn logs each stage, measured from the button release (section 6). If
 `first_audio` is high, compare `stt` and `first_token` (network or Groq) with
 the gap to `first_audio` (Lucy's voice: Speechify, or Piper on the Pi when the
 cloud voice is unavailable).
 
-### Offline brain (if installed with `--local-backup`)
+### Rehearsing an outage
 
-```bash
-sudo lucy doctor                   # includes "local speech model" and "local brain (Ollama)"
-sudo lucy bench --brain local      # offline latency on this Pi
-```
-
-To rehearse an outage without touching the Wi-Fi (which would also drop your
-SSH session), point Lucy at an address that can never resolve, then put it back:
+Lucy needs the internet to understand and answer. To hear what she does
+without it, and without touching the Wi-Fi (which would also drop your SSH
+session), point her at an address that can never resolve, then put it back:
 
 ```bash
 sudo sed -i 's|^base_url = "https://api.groq.com|base_url = "https://offline.invalid|' /etc/lucy/config.toml
-sudo systemctl restart lucy        # squeeze the wing: Lucy says she'll think on her own
+sudo systemctl restart lucy        # squeeze the wing: "I can't reach my thinking cloud right now"
 sudo sed -i 's|^base_url = "https://offline.invalid|base_url = "https://api.groq.com|' /etc/lucy/config.toml
 sudo systemctl restart lucy
 ```
 
-The journal shows `cloud brain unreachable; using the local brain` and
-`turn complete (local brain): …`.
+The journal shows `turn failed: ServiceUnreachable: …`.
 
 ## 5. Setup mode: a phone instead of SSH
 
@@ -131,8 +123,9 @@ grown-ups go: whoever has it can change her settings.
   it and hold while you say "enter setup mode", and let go. She says "Setup
   time!" It takes both halves. The words without the taps are a question like
   any other, and the taps without the words are an ordinary turn, so children
-  do not start it by accident. She has to hear the words, so this needs Wi-Fi
-  (or her offline brain, section 4).
+  do not start it by accident. She has to hear the words, and she hears them
+  through the cloud, so this needs Wi-Fi. Without it, use one of the other
+  ways.
 * Take her somewhere with no Wi-Fi she knows. About 90 seconds after she
   wakes up, she starts setup mode by herself.
 * Over SSH: `sudo lucy setup`.
@@ -153,8 +146,8 @@ grown-ups go: whoever has it can change her settings.
      from there, a network with no way to the internet), forgets it, and
      turns her setup Wi-Fi back on within a minute: join it again to retry.
      The networks she already knew are never touched by a failed attempt.
-   * **Lucy** and **Motors:** her voice, her goose voice, loudness, honks, chimes, how long she
-     stays quick to answer, the questions-per-hour limit, and the beak and
+   * **Lucy** and **Motors:** her voice, her goose voice, how loud her voices,
+     honks, and chimes are, how long she stays quick to answer, the questions-per-hour limit, and the beak and
      body powers. **Hear her** and **Test motors** try the numbers on the
      page before you save them.
    * **Conversations:** how many conversations Lucy has written down, and
@@ -163,8 +156,8 @@ grown-ups go: whoever has it can change her settings.
      in are marked in red with the reason (for example "may need a grown-up
      (being-hurt)"), and **Where a safety screen stepped in** shows only those
      conversations. **Delete every conversation** removes them for good. The
-     two settings beside the link turn the writing off, and set how many days
-     conversations are kept (30; 0 keeps them until you delete them).
+     setting beside the link is how many days conversations are kept (30; 0
+     keeps them until you delete them).
    * **API keys:** paste a new Groq or Speechify key. The page never shows a
      saved key, only its last four characters.
    * **Advanced:** the whole `config.toml`, with its notes. Lucy refuses
@@ -218,8 +211,7 @@ says so.
 |---|---|---|
 | `enabled` | `true` | Setup mode at all |
 | `hold_to_start_s` | `3.0` | How long the wing must stay held once she is awake; `0` turns the gesture off |
-| `voice_command` | `true` | Two taps, then holding her wing and saying "enter setup mode", starts it while she is awake (also on her settings page) |
-| `when_offline` | `true` | Start by herself when no network connects after boot. Turn it off if she runs offline on purpose (`--local-backup` with no Wi-Fi) |
+| `when_offline` | `true` | Start by herself when no network connects after boot |
 | `offline_wait_s` | `90.0` | How long after boot she waits for a network |
 | `idle_timeout_s` | `600.0` | How long setup mode waits with nothing happening |
 
@@ -232,18 +224,17 @@ password of `wrong-password` pretends to fail.
 | Task | Command |
 |---|---|
 | Read what was said | Setup mode, **Conversations** (section 5). Over SSH: `sudo sqlite3 /var/lib/lucy/logbook.db "SELECT datetime(at,'unixepoch','localtime'), outcome, concern, heard, said FROM turns ORDER BY id DESC LIMIT 20"` (after `sudo apt-get install sqlite3`) |
-| Live logs | `journalctl -u lucy -f` (and `journalctl -u ollama -f` for the offline brain) |
+| Live logs | `journalctl -u lucy -f` |
 | Status | `systemctl status lucy` |
 | Restart after a config change | `sudo systemctl restart lucy` |
 | Setup mode | `sudo lucy setup`; its log: `journalctl -u lucy-setup -f` |
 | Temperature / throttling | `vcgencmd measure_temp; vcgencmd get_throttled` |
 
 Every turn logs one line such as
-`turn complete (cloud brain): stt=0.41s first_token=0.68s first_synth=0.93s first_audio=0.93s total=7.12s`.
-Offline turns say `(local brain)` and include `fallback=…`.
+`turn complete: stt=0.41s first_token=0.68s first_synth=0.93s first_audio=0.93s total=7.12s`.
 Children's words and the model's replies are **not** in this journal unless
-`turn.log_transcripts = true`, which adds `child said: …` and `cloud brain replied: …`
-(or `local brain replied: …`) lines to each turn. They are kept in her logbook
+`turn.log_transcripts = true`, which adds `child said: …` and `model replied: …`
+lines to each turn. They are kept in her logbook
 instead (section 5), which only root and Lucy can read.
 In a longer conversation, every third turn or so is followed by
 `folded 3 exchange(s) into the notes (23 words) in 0.19s`: Lucy's memory of what
@@ -258,11 +249,11 @@ All settings are in `/etc/lucy/config.toml` (documented inline).
 |---|---|
 | A different voice | `sudo lucy voices`, then `tts.cloud.voice_id` |
 | Both voices equally loud | `tts.cloud.volume` (cloud) or `tts.volume` (on-device) |
-| Softer honks, or the word instead of the goose call | `tts.honk_volume = 0.6`; `tts.honks = false` |
+| Softer honks | `tts.honk_volume = 0.6` |
 | More or less of a goose voice | `tts.goose_voice`: 0 is her plain voice, 1 the most goose-like (default 0.7: higher, honky, and raspy, with every word still clear). In setup mode, **Hear her** tries a value before you save it |
 | More or fewer honks | `turn.opening_honk_chance` (0 to 1): how often she starts a reply with a honk of her own. The prompt asks for honks in most answers too |
 | Louder or softer chimes | `session.earcon_volume` (1 is a little louder than her voice) |
-| Children may not change her volume, or not as much | `volume.commands = false`; or a smaller range with `volume.max_db` and `volume.min_db` |
+| Children may not change her volume as much | A smaller range with `volume.max_db` and `volume.min_db` |
 | Louder or softer as usual | `volume.speaker_db`: the speaker's own volume (dB, as `alsamixer` shows) at her usual loudness. Lucy sets it each time she opens her speaker, so changes made in `alsamixer` do not last. "Louder" raises it up to `volume.speaker_max_db`; volume commands do not amplify audio in software. A card without a mixer cannot change volume this way |
 | Longer or shorter answers | A `system_prompt_file` with a different length rule (the built-in prompt asks for at most 40 words) |
 | Faster first word from the on-device voice | `turn.first_clause_min_words = 4` (the first sentence may be split at a comma, which sounds less natural); a `-low` Piper voice |
@@ -274,10 +265,6 @@ All settings are in `/etc/lucy/config.toml` (documented inline).
 | More of a conversation word for word | `llm.history_exchanges = 10` (each exchange adds 40 to 80 tokens to every request; the older half still becomes notes when it is full) |
 | Longer or shorter notes on the earlier parts | `memory.max_words` (60) |
 | Conversations kept for longer, or not as long | `logbook.keep_days` (30; 0 keeps them until you delete them), or **Conversations** in setup mode |
-| No record of what is said to her | `logbook.enabled = false`, or untick **Write down every conversation** in setup mode. Then delete what is already there on the Conversations page |
-| No notes, only the last few exchanges | `memory.notes = false`, or untick **Remember more of each conversation** in setup mode |
-| Faster offline answers | `sudo ollama pull gemma3:270m`, then `local.model = "gemma3:270m"` (quicker but simpler answers); `local.params.max_tokens = 60` |
-| More accurate offline hearing | A `base.en` faster-whisper model in `local.stt_model` (about twice as slow as `tiny.en`) |
 | A beak that opens wider, or snaps less | `motors.motion.beak_max_power` (up or down). If small syllables don't move it, raise `beak_min_power` until `lucy motors` just moves it |
 | A beak that runs ahead of, or behind, her voice | `motors.motion.lead_s`: larger moves sooner (try 0.03–0.1) |
 | A calmer or livelier body | `motors.motion.body_power`; `bob_every_s` (0 = flap on honks only) |
@@ -294,23 +281,23 @@ sudo deploy/install.sh --read-only && sudo reboot           # only if it was rea
 
 Edited config files are never overwritten. If the template changed, the new
 version is written next to yours as `config.toml.new` so you can compare them.
-Settings your file does not have take their defaults. One of those is new and
-worth knowing about: from this version Lucy **writes down every conversation**
-in her logbook (section 5) unless your file says `[logbook]` `enabled = false`.
+Settings your file does not have take their defaults. Settings Lucy no longer
+has are ignored, with a warning in the journal, and the installer takes them
+out of `/etc/lucy/config.toml`. One of those is worth knowing about: Lucy
+always **writes down every conversation** in her logbook (section 5), so an
+older `[logbook]` `enabled = false` no longer stops her.
 A config from before the cloud voice still works (missing settings take their
 defaults), but it sets `first_clause_min_words = 4`. Change that to `0` so Lucy
 speaks in whole sentences, which sounds more natural.
-If your config enables the offline brain, re-running the installer keeps it
-installed and up to date without `--local-backup`.
 
 ## 9. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Silent; LED does nothing | Service not running | `systemctl status lucy`, `journalctl -u lucy -e` |
-| "Can a grown-up check the Wi-Fi?" | No network or DNS | `ping -c3 api.groq.com`; check Wi-Fi with `nmcli` |
+| Silent, and no chime when her wing is squeezed | Service not running | `systemctl status lucy`, `journalctl -u lucy -e` |
+| "Can a grown-up check the Wi-Fi?" | No network or DNS, or Groq is blocked (a firewall) | `ping -c3 api.groq.com`; `curl -sI https://api.groq.com`; check Wi-Fi with `nmcli`. The next press tries again |
 | "Something inside me needs a grown-up's help" | Missing or invalid API key, or an audio device error | `lucy doctor` names which one |
-| "My goose brain needs a little rest" | Groq rate limit (both models) or the hourly turn budget | Wait a minute. Check `session.max_turns_per_hour` |
+| "My goose brain needs a quick rest" | Groq rate limit (both models) or the hourly turn budget | Wait a minute. Check `session.max_turns_per_hour` |
 | Often "I didn't hear that" | Mic too quiet | `lucy doctor --listen`, then `alsamixer` (F4 for capture) |
 | Lucy hears herself | Mic too close to the speaker | Move them apart. Lucy only listens while the wing is held |
 | Crackles or gaps | CPU starved or weak power | `vcgencmd get_throttled` (non-zero = under-voltage); raise `audio.output_latency_s` to `0.12` |
@@ -323,12 +310,9 @@ installed and up to date without `--local-backup`.
 | Conversations are gone after unplugging her | With `--read-only`, the logbook is in RAM until setup mode ends | Open setup mode and tap **Finish setup** before unplugging her (section 5) |
 | The times on the Conversations page are wrong | The Pi has no clock battery: until she has been online, her clock carries on from when she was last shut down | They are right for turns made after she connects. Set the time zone with `sudo raspi-config nonint do_change_timezone Europe/London` (yours) |
 | Lucy has forgotten everything after a pause | More than `session.forget_after_s` (five minutes) of quiet | Working as intended, so the next child starts fresh. Raise it for longer memories |
-| Lucy "thinks on her own" though the Wi-Fi works | Groq is blocked (firewall, DNS) | `curl -sI https://api.groq.com`; the next press re-checks automatically |
 | Lucy is much louder or quieter than usual | A child asked her to ("louder", "too loud") | Ask her ("quieter"), or `sudo systemctl restart lucy`: she always wakes up at her usual loudness |
 | Lucy sounds robotic | Her cloud voice is unavailable, so the on-device voice speaks: no Speechify key, the month's free characters are used up, or Speechify is blocked | `lucy doctor` ("cloud voice"); `journalctl -u lucy -g "cloud voice"`; usage at <https://platform.speechify.ai/usage> |
 | Lucy stops mid-answer and changes the subject | Speechify's content screen refused a sentence | Working as intended. The journal shows `ContentRefused` |
-| Offline: "Can a grown-up check the Wi-Fi?" | The offline brain is not running | `systemctl status ollama`; `ollama list` should show `gemma3:1b`; `sudo lucy doctor` |
-| Journal: `local brain is not ready` | Ollama started after Lucy, or the model is missing | `sudo ollama pull gemma3:1b && sudo systemctl restart lucy` |
 | Journal: `Lucy will keep still: her motors are not working` | No PWM overlay (needs a reboot after `--motors`), a line in use, or no permission | `sudo lucy doctor` ("motors") says which; `ls /sys/class/pwm` should show `pwmchip0` |
 | `lucy motors`: "cannot claim GPIO … Device or resource busy" | The service holds the lines | `sudo systemctl stop lucy` first |
 | A motor turns the wrong way | Its two wires are swapped | Swap them at the L293D's outputs (1Y/2Y for the beak, 3Y/4Y for the body) |
@@ -339,7 +323,7 @@ installed and up to date without `--local-backup`.
 | "Setup time!", then "I couldn't turn on my setup Wi-Fi" | NetworkManager could not start the hotspot. Most often the Wi-Fi country is not set | `journalctl -u lucy-setup -e`; set the country with `sudo raspi-config nonint do_wifi_country GB` (your country's code) |
 | The phone joined her setup Wi-Fi, but no page opened | The phone skipped its sign-in check | Open <http://10.42.0.1> in the browser |
 | Holding her wing at wake-up does nothing | Setup mode is not installed (no NetworkManager), or `setup.hold_to_start_s = 0` | `systemctl status lucy-setup.path`; re-run the installer |
-| Tap, tap, hold, "enter setup mode" gets an ordinary answer | She did not take it for the knock (each tap under 0.3 s, and no more than 0.7 s between them and before the squeeze), she heard other words, or `setup.voice_command = false` | `journalctl -u lucy -g knock` shows each knock she noticed. Tap quicker, or raise `session.tap_gap_s`. `turn.log_transcripts = true` shows what she heard |
+| Tap, tap, hold, "enter setup mode" gets an ordinary answer | She did not take it for the knock (each tap under 0.3 s, and no more than 0.7 s between them and before the squeeze), or she heard other words | `journalctl -u lucy -g knock` shows each knock she noticed. Tap quicker, or raise `session.tap_gap_s`. `turn.log_transcripts = true` shows what she heard |
 | "I can't start my setup mode right now" | Setup mode is not installed (no NetworkManager), or Lucy is not running as her service | `systemctl status lucy-setup.path`; re-run the installer |
 | She starts setup mode at every boot | No Wi-Fi she knows is in range | Add one in setup mode, or set `setup.when_offline = false` |
 | Changes from setup mode are gone after unplugging her | With `--read-only`, copying them to the SD card failed | `journalctl -u lucy-setup -g lucy-persist` |
@@ -347,7 +331,7 @@ installed and up to date without `--local-backup`.
 ## 10. Uninstall
 
 ```bash
-sudo systemctl disable --now lucy ollama
+sudo systemctl disable --now lucy
 sudo systemctl disable --now lucy-setup.path lucy-setup-offline.service
 sudo nmcli connection delete "Lucy setup hotspot"
 sudo rm -rf /var/lib/lucy   # her logbook: every conversation she wrote down
@@ -355,12 +339,9 @@ sudo rm -rf /opt/lucy /etc/lucy /var/cache/lucy /usr/local/bin/lucy /etc/systemd
   /etc/systemd/journald.conf.d/lucy.conf /etc/systemd/system/lucy-setup.service \
   /etc/systemd/system/lucy-setup.path /etc/systemd/system/lucy-setup-offline.service \
   /etc/NetworkManager/dnsmasq-shared.d/lucy-setup.conf /usr/local/sbin/lucy-persist
-# Only if --local-backup was used: Ollama, its libraries, and its models
-sudo rm -rf /usr/local/bin/ollama /usr/local/lib/ollama /etc/systemd/system/ollama.service \
-  /var/lib/private/ollama /var/lib/ollama
 sudo userdel lucy
 sudo mv /etc/asound.conf.lucy-backup /etc/asound.conf 2>/dev/null || sudo rm -f /etc/asound.conf
 sudo rm -f /etc/udev/rules.d/60-lucy-pwm.rules   # if --motors added it
-sudo cp /boot/firmware/config.txt.lucy-backup /boot/firmware/config.txt   # if --tune/--i2s-amp/--motors was used
+sudo cp /boot/firmware/config.txt.lucy-backup /boot/firmware/config.txt   # if --tune or --motors was used
 sudo systemctl daemon-reload && sudo reboot
 ```

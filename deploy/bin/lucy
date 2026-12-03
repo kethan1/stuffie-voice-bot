@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run Lucy's command line (doctor, say, bench, run --keyboard) exactly as the service runs:
+# Run Lucy's command line (doctor, say, motors, run --keyboard) exactly as the service runs:
 # same user, groups, API-key credentials, and capability. Usage: sudo lucy doctor --listen
 # (sudo lucy setup starts setup mode; sudo lucy setup-card prints her setup card.)
 set -eu

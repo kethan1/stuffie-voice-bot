@@ -13,14 +13,17 @@
 """
 
 import dataclasses
+import logging
 import os
 import tomllib
 import types
 import typing
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
+
+import tomlkit
 
 from lucy.core.controller import SessionSettings
 from lucy.core.errors import ConfigError
@@ -28,7 +31,29 @@ from lucy.core.motion import MotionSettings
 from lucy.core.pipeline import TurnSettings
 from lucy.core.volume import VolumeSettings
 
+log = logging.getLogger(__name__)
+
 DEFAULT_CONFIG_PATH = Path("/etc/lucy/config.toml")
+
+RETIRED = frozenset(
+    {
+        "led",
+        "local",
+        "logbook.enabled",
+        "memory.notes",
+        "safety.screen",
+        "session.earcons",
+        "session.greet_on_start",
+        "setup.voice_command",
+        "tts.cloud.enabled",
+        "tts.honks",
+        "volume.commands",
+    }
+)
+"""Settings (and whole tables) Lucy no longer has: the eye LED, the offline brain, and
+switches for things she now always does. An older config file may still hold them, so they
+are ignored with a warning instead of refusing the file, and ``deploy/install.sh`` removes
+them (:func:`without_retired`)."""
 
 
 def _gpt_oss_params(max_completion_tokens: int) -> dict[str, Any]:
@@ -74,9 +99,6 @@ class LlmSettings:
 class MemorySettings:
     """What Lucy remembers of a conversation beyond its last few exchanges (lucy.core.notes)."""
 
-    notes: bool = True
-    """When ``llm.history_exchanges`` are held, fold the older half into a few short notes
-    instead of forgetting the oldest one each turn. Written in the background by ``model``."""
     max_words: int = 60
     """The notes are never longer than this, however long the conversation runs."""
     model: str = "qwen/qwen3.8-27b"
@@ -97,9 +119,6 @@ class MemorySettings:
 class LogbookSettings:
     """Lucy's logbook: every conversation, kept for grown-ups to read (lucy.adapters.logbook)."""
 
-    enabled: bool = True
-    """Write down what children say and what Lucy answers. Off: nothing is written, and
-    what was written before stays until it is deleted on the Conversations page."""
     database: Path = Path("/var/lib/lucy/logbook.db")
     """The SQLite file (lucy.service's ``StateDirectory=``)."""
     keep_days: int = 30
@@ -107,28 +126,7 @@ class LogbookSettings:
 
 
 @dataclass(frozen=True, slots=True)
-class LocalSettings:
-    """Lucy's own brain on the Pi, used when the cloud cannot be reached."""
-
-    enabled: bool = False
-    stt_model: Path = Path("/opt/lucy/models/faster-whisper-tiny.en")
-    stt_threads: int = 4
-    base_url: str = "http://127.0.0.1:11434/v1"
-    """Ollama's OpenAI-compatible endpoint (localhost only)."""
-    model: str = "gemma3:1b"
-    params: dict[str, Any] = field(default_factory=lambda: {"max_tokens": 100, "temperature": 0.7})
-    history_exchanges: int = 2
-    """A 1B model on a Pi 4 reads prompts slowly, so it gets less history than the cloud
-    (and Lucy's notes, which it reads once)."""
-    timeout_s: float = 60.0
-    preload: bool = True
-    """Load both models at start-up, so the first offline answer does not wait for them."""
-
-
-@dataclass(frozen=True, slots=True)
 class SafetySettings:
-    screen: bool = True
-    """On-device screens of what a child says and what Lucy replies (see lucy.core.safety)."""
     extra_patterns: tuple[str, ...] = ()
     """Additional case-insensitive regular expressions that route to a trusted grown-up."""
 
@@ -137,9 +135,6 @@ class SafetySettings:
 class CloudVoiceSettings:
     """Lucy's natural voice, streamed from Speechify. The on-device voice stands in for it."""
 
-    enabled: bool = True
-    """Without an API key Lucy uses her on-device voice, so this only needs turning off to
-    keep a configured key unused."""
     base_url: str = "https://api.speechify.ai/v1"
     api_key_credential: str = "speechify_api_key"
     api_key_env: str = "SPEECHIFY_API_KEY"
@@ -166,8 +161,6 @@ class TtsSettings:
     goose_voice: float = 0.7
     """How much like a goose her speech sounds, from 0 (her plain voice) to 1: a higher,
     smaller, honky voice with a rasp (lucy.core.goose_voice)."""
-    honks: bool = True
-    """Make a goose call for each interjected "Honk!" instead of saying the word."""
     honk_volume: float = 1.0
     """1.0 is about as loud as Lucy's voice."""
     cloud: CloudVoiceSettings = field(default_factory=CloudVoiceSettings)
@@ -197,14 +190,6 @@ class ButtonSettings:
     line: int = 17
     active_low: bool = True
     debounce_ms: int = 15
-
-
-@dataclass(frozen=True, slots=True)
-class LedSettings:
-    enabled: bool = True
-    chip: str = "/dev/gpiochip0"
-    line: int = 27
-    active_low: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,9 +244,6 @@ class SetupSettings:
     hold_to_start_s: float = 3.0
     """Holding her wing while she wakes up, this long after she is ready, starts setup mode.
     0 turns the gesture off."""
-    voice_command: bool = True
-    """While she is awake, the knock (two taps on her wing, then holding it) and the words
-    "enter setup mode" start setup mode (lucy.core.knock)."""
     when_offline: bool = True
     """Start setup mode by herself when no network has connected ``offline_wait_s`` after boot."""
     offline_wait_s: float = 90.0
@@ -284,12 +266,10 @@ class Config:
     llm: LlmSettings = field(default_factory=LlmSettings)
     memory: MemorySettings = field(default_factory=MemorySettings)
     logbook: LogbookSettings = field(default_factory=LogbookSettings)
-    local: LocalSettings = field(default_factory=LocalSettings)
     safety: SafetySettings = field(default_factory=SafetySettings)
     tts: TtsSettings = field(default_factory=TtsSettings)
     audio: AudioSettings = field(default_factory=AudioSettings)
     button: ButtonSettings = field(default_factory=ButtonSettings)
-    led: LedSettings = field(default_factory=LedSettings)
     motors: MotorSettings = field(default_factory=MotorSettings)
     power: PowerSettings = field(default_factory=PowerSettings)
     turn: TurnSettings = field(default_factory=TurnSettings)
@@ -421,10 +401,6 @@ def _validate(config: Config) -> None:
         problems.append("turn.first_clause_min_words must be 0 (whole sentences) or more")
     if config.audio.input_sample_rate not in (8_000, 16_000, 22_050, 24_000, 44_100, 48_000):
         problems.append("audio.input_sample_rate must be a standard rate (16000 recommended)")
-    if config.local.enabled and config.audio.input_sample_rate != 16_000:
-        problems.append("local.enabled needs audio.input_sample_rate = 16000")
-    if config.local.history_exchanges < 0 or config.local.stt_threads < 1:
-        problems.append("local.history_exchanges must be >= 0 and local.stt_threads >= 1")
     problems += _memory_problems(config)
     if config.session.tap_max_s >= config.session.max_record_s:
         problems.append("session.tap_max_s must be shorter than session.max_record_s")
@@ -445,8 +421,8 @@ def _memory_problems(config: Config) -> list[str]:
         problems.append("llm.history_exchanges must be 0 or more")
     if not 10 <= config.memory.max_words <= 200:
         problems.append("memory.max_words must be between 10 and 200")
-    if config.memory.notes and not config.memory.model.strip():
-        problems.append("memory.model must name a model (or set memory.notes = false)")
+    if not config.memory.model.strip():
+        problems.append("memory.model must name a model")
     if config.memory.timeout_s <= 0:
         problems.append("memory.timeout_s must be positive")
     if not 0 <= config.logbook.keep_days <= 3650:
@@ -498,8 +474,6 @@ def _motor_problems(config: Config) -> list[str]:
     taken = {}
     if config.button.chip == motors.gpio_chip and config.button.backend == "gpio":
         taken[config.button.line] = "button.line"
-    if config.led.chip == motors.gpio_chip and config.led.enabled:
-        taken[config.led.line] = "led.line"
     for name, line in lines.items():
         if line < 0:
             problems.append(f"{name} must be a GPIO line number")
@@ -525,6 +499,19 @@ def _motor_problems(config: Config) -> list[str]:
     return problems
 
 
+def without_retired(text: str) -> str:
+    """``text``, a config file, with every :data:`RETIRED` setting taken out of it."""
+    document = tomlkit.parse(text)
+    for path in sorted(RETIRED):
+        *tables, key = path.split(".")
+        node: Any = document
+        for name in tables:
+            node = node.get(name) if isinstance(node, Mapping) else None
+        if isinstance(node, MutableMapping) and key in node:
+            del node[key]
+    return tomlkit.dumps(document)
+
+
 # -- strict TOML -> dataclass conversion ---------------------------------------------------
 
 T = TypeVar("T")
@@ -535,15 +522,27 @@ def _build(cls: type[T], table: Any, where: str, base: Path) -> T:
     if not isinstance(table, Mapping):
         raise ConfigError(f"{label} must be a table")
     fields = {f.name for f in dataclasses.fields(cls)}  # type: ignore[arg-type]
+    retired = [name for name in table if _dotted(where, name) in RETIRED]
+    if retired:
+        log.warning(
+            "ignoring setting(s) Lucy no longer has in %s: %s (delete them)",
+            label,
+            ", ".join(retired),
+        )
+        table = {name: value for name, value in table.items() if name not in retired}
     unknown = sorted(set(table) - fields)
     if unknown:
         raise ConfigError(f"unknown setting(s) in {label}: {', '.join(unknown)}")
     hints = typing.get_type_hints(cls)
     values = {
-        name: _coerce(hints[name], value, f"{where}.{name}" if where else name, base)
+        name: _coerce(hints[name], value, _dotted(where, name), base)
         for name, value in table.items()
     }
     return cls(**values)
+
+
+def _dotted(where: str, name: str) -> str:
+    return f"{where}.{name}" if where else name
 
 
 def _coerce(kind: Any, value: Any, where: str, base: Path) -> Any:

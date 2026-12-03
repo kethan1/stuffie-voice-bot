@@ -1,13 +1,12 @@
 """Lucy's memory of a conversation: short-term memory, and the notes it folds into."""
 
 import logging
-from dataclasses import replace
 
 import pytest
 
 from lucy.adapters.cloud import StreamingChat
-from lucy.brains import build_cloud
-from lucy.config import Config, MemorySettings
+from lucy.assembly import build_cloud
+from lucy.config import Config
 from lucy.core.conversation import NOTES_HEADING, Conversation
 from lucy.core.errors import RateLimited, ServiceError
 from lucy.core.notes import NoteTaker, instructions, request, tidy
@@ -25,7 +24,7 @@ def talk(conversation: Conversation, turns: int, *, start: int = 0) -> None:
 
 
 def full(max_exchanges: int = 6) -> Conversation:
-    conversation = Conversation(max_exchanges, notes=True)
+    conversation = Conversation(max_exchanges)
     talk(conversation, max_exchanges)
     return conversation
 
@@ -36,7 +35,7 @@ def contents(messages: list[Message]) -> list[str]:
 
 class TestShortTermMemory:
     def test_the_older_half_is_due_once_it_is_full(self) -> None:
-        conversation = Conversation(6, notes=True)
+        conversation = Conversation(6)
         talk(conversation, 5)
         assert conversation.due() is None
         talk(conversation, 1, start=5)
@@ -63,20 +62,6 @@ class TestShortTermMemory:
         assert messages[0] == Message(Role.SYSTEM, f"be a goose\n\n{NOTES_HEADING} {NOTES}")
         assert contents(messages[1:]) == ["q3", "a3", "q4", "a4", "q5", "a5", "now"]
         assert [m.role for m in messages[1:]] == [Role.USER, Role.ASSISTANT] * 3 + [Role.USER]
-
-    def test_without_notes_the_prompt_is_only_her_instructions_and_the_exchanges(self) -> None:
-        conversation = Conversation(2)
-        talk(conversation, 3)
-        assert conversation.due() is None  # no notes: the oldest is simply forgotten
-        assert contents(conversation.prompt("s", "now")) == ["s", "q1", "a1", "q2", "a2", "now"]
-
-    def test_a_smaller_prompt_still_carries_the_notes(self) -> None:
-        conversation = full()
-        passage = conversation.due()
-        assert passage is not None
-        conversation.fold(passage, NOTES)
-        limited = conversation.prompt("s", "now", max_exchanges=1)  # as the local brain asks
-        assert contents(limited) == [f"s\n\n{NOTES_HEADING} {NOTES}", "q5", "a5", "now"]
 
     def test_exchanges_pushed_out_while_the_notes_were_written_are_covered(self) -> None:
         conversation = full(4)
@@ -106,10 +91,9 @@ class TestShortTermMemory:
         assert conversation.notes == ""
         assert contents(conversation.prompt("s", "now")) == ["s", "now"]
 
-    @pytest.mark.parametrize(("notes", "grows"), [(True, 9), (False, 6)])
-    def test_between_folds_each_prompt_only_adds_to_the_last(self, notes: bool, grows: int) -> None:
+    def test_between_folds_each_prompt_only_adds_to_the_last(self) -> None:
         """What a model server's cache needs: the prompt it has just read, with more on the end."""
-        conversation = Conversation(6, notes=notes)
+        conversation = Conversation(6)
         previous: list[Message] | None = None
         grew = 0
         for i in range(12):
@@ -119,9 +103,8 @@ class TestShortTermMemory:
             conversation.record(f"q{i}", f"a{i}")
             if (passage := conversation.due()) is not None:
                 conversation.fold(passage, f"notes up to {i}")
-        # Of 11 prompts after the first: with notes, all but the 2 that follow a fold. Without,
-        # the oldest exchange goes every turn once memory is full, and the prompt changes.
-        assert grew == grows
+        # Of 11 prompts after the first: all but the 2 that follow a fold.
+        assert grew == 9
 
 
 class TestTidy:
@@ -202,7 +185,7 @@ class TestNoteTaker:
 
     async def test_nothing_is_written_until_short_term_memory_is_full(self) -> None:
         chat = FakeChat([NOTES])
-        conversation = Conversation(6, notes=True)
+        conversation = Conversation(6)
         taker = NoteTaker(conversation, chat)
         for i in range(5):
             talk(conversation, 1, start=i)
@@ -278,7 +261,7 @@ class TestNoteTaker:
 
     async def test_what_a_safety_screen_answered_stays_out_of_the_notes(self) -> None:
         chat = FakeChat([NOTES])
-        conversation = Conversation(4, notes=True)
+        conversation = Conversation(4)
         conversation.record("(screened)", "Please tell a grown-up you trust.", screened=True)
         talk(conversation, 3)
         taker = NoteTaker(conversation, chat)
@@ -289,7 +272,7 @@ class TestNoteTaker:
 
     async def test_a_passage_of_only_screened_exchanges_asks_nothing(self) -> None:
         chat = FakeChat([NOTES])
-        conversation = Conversation(2, notes=True)
+        conversation = Conversation(2)
         conversation.record("(screened)", "Please tell a grown-up you trust.", screened=True)
         talk(conversation, 1)
         taker = NoteTaker(conversation, chat)
@@ -398,12 +381,5 @@ class TestNoteModel:
             # Its own model, so its own rate limit: notes never use up the children's.
             assert cloud.notes.model == config.memory.model
             assert cloud.notes.model not in (config.llm.model, config.llm.fallback_model)
-        finally:
-            await cloud.aclose()
-
-    async def test_no_note_model_when_notes_are_off(self) -> None:
-        cloud = build_cloud(replace(Config(), memory=MemorySettings(notes=False)))
-        try:
-            assert cloud.notes is None
         finally:
             await cloud.aclose()

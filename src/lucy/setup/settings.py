@@ -79,12 +79,9 @@ SECTIONS = (
                 1,
                 0.05,
             ),
-            Field("tts.honks", "Honk like a real goose", bool, "Off: she says the word."),
             Field(
                 "tts.honk_volume", "Honk loudness", float, "1 is as loud as her voice.", 0, 2, 0.05
             ),
-            Field("session.greet_on_start", "Say hello when she wakes up", bool),
-            Field("session.earcons", "Chime when she starts and stops listening", bool),
             Field(
                 "session.earcon_volume",
                 "Chime loudness",
@@ -93,25 +90,6 @@ SECTIONS = (
                 0,
                 1.5,
                 0.05,
-            ),
-            Field(
-                "volume.commands",
-                "Children can ask her to talk louder or quieter",
-                bool,
-                "She goes back to her usual loudness when she is turned off.",
-            ),
-            Field(
-                "memory.notes",
-                "Remember more of each conversation",
-                bool,
-                "She keeps a few short notes on what a child told her earlier. They are never "
-                "saved, and she forgets them once it has been quiet for a while.",
-            ),
-            Field(
-                "setup.voice_command",
-                "Setup mode can be started by voice",
-                bool,
-                'Tap her wing twice, then hold it and say "enter setup mode".',
             ),
             Field(
                 "session.awake_s",
@@ -200,12 +178,6 @@ SECTIONS = (
         "Lucy writes down what is said to her and what she answers, on her memory card, for "
         "grown-ups to read here. She never reads it back herself.",
         (
-            Field(
-                "logbook.enabled",
-                "Write down every conversation",
-                bool,
-                "Off: nothing more is written. What is already there stays until you delete it.",
-            ),
             Field(
                 "logbook.keep_days",
                 "Keep them for (days)",

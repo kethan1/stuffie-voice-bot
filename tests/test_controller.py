@@ -26,7 +26,6 @@ SETTINGS = SessionSettings(
     max_record_s=10.0,
     awake_s=60.0,
     forget_after_s=120.0,
-    greet_on_start=False,
 )
 
 
@@ -66,7 +65,7 @@ class Rig:
 @pytest.fixture
 async def rig() -> AsyncIterator[Rig]:
     rig = Rig(respond_s=0.0)
-    task = asyncio.create_task(rig.controller.run(rig.button))
+    task = await start(rig)
     yield rig
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -74,7 +73,11 @@ async def rig() -> AsyncIterator[Rig]:
 
 
 async def start(rig: Rig) -> asyncio.Task[None]:
-    return asyncio.create_task(rig.controller.run(rig.button))
+    """Wake Lucy, and wait for her greeting to be over."""
+    task = asyncio.create_task(rig.controller.run(rig.button))
+    await until(lambda: rig.responder.said == [Phrase.GREETING] and not rig.controller.busy)
+    rig.responder.said.clear()
+    return task
 
 
 async def test_press_listens_and_release_responds(rig: Rig) -> None:
@@ -247,8 +250,8 @@ async def test_turn_budget_protects_the_quota() -> None:
 
 
 async def test_greets_on_start() -> None:
-    rig = Rig(replace(SETTINGS, greet_on_start=True))
-    task = await start(rig)
+    rig = Rig()
+    task = asyncio.create_task(rig.controller.run(rig.button))
     await until(lambda: rig.responder.said == [Phrase.GREETING])
     await until(lambda: rig.indicator.current is Status.IDLE)
     task.cancel()

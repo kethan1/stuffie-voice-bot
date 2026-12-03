@@ -15,16 +15,14 @@ from typing import Protocol
 from lucy.adapters.motors import L293d
 from lucy.adapters.piper_tts import PiperSpeech
 from lucy.adapters.sound import SoundDeviceSpeaker
-from lucy.config import Config, device
+from lucy.assembly import as_goose, load_on_device_voice, open_motors, open_speaker
+from lucy.config import Config
 from lucy.core.audio import Pcm, amplify
 from lucy.core.errors import ConfigError, LucyError
-from lucy.core.goose_voice import GooseVoice, pitch_ratio
-from lucy.core.honk import GooseCalls, HonkingVoice
-from lucy.core.motion import MotionSettings, Puppeteer
+from lucy.core.goose_voice import pitch_ratio
+from lucy.core.motion import MotionSettings, Puppeteer, exercise
 from lucy.core.ports import TextToSpeech
 from lucy.core.speech import render
-from lucy.motors import exercise, open_motors
-from lucy.voices import load_on_device_voice
 
 log = logging.getLogger(__name__)
 
@@ -34,9 +32,7 @@ SAMPLE = "Honk! Hi, I'm Lucy. Is this loud enough? Honk honk!"
 class Body(Protocol):
     async def say(self, text: str) -> None: ...
 
-    async def try_voice(
-        self, *, volume: float, goose_voice: float, honks: bool, honk_volume: float
-    ) -> None:
+    async def try_voice(self, *, volume: float, goose_voice: float, honk_volume: float) -> None:
         """Say a sample sentence as she would with these (unsaved) settings."""
         ...
 
@@ -86,33 +82,17 @@ class LucysBody:
         if self._motors is not None:
             puppeteer = Puppeteer(self._motors, config.motors.motion)
             self._stack.callback(puppeteer.close)
-        self._speaker = SoundDeviceSpeaker(
-            sample_rate=piper.sample_rate,
-            device=device(config.audio.output_device),
-            card=config.audio.speaker_card,
-            latency_s=config.audio.output_latency_s,
-            volume=config.volume,
-            blocksize=config.audio.output_blocksize,
-            listener=puppeteer,
-        )
+        self._speaker = open_speaker(config, piper.sample_rate, listener=puppeteer)
         self._stack.push_async_callback(self._speaker.close)
 
     async def say(self, text: str) -> None:
         tts = self._config.tts
         await self._speak(
-            text,
-            volume=tts.volume,
-            goose_voice=tts.goose_voice,
-            honks=tts.honks,
-            honk_volume=tts.honk_volume,
+            text, volume=tts.volume, goose_voice=tts.goose_voice, honk_volume=tts.honk_volume
         )
 
-    async def try_voice(
-        self, *, volume: float, goose_voice: float, honks: bool, honk_volume: float
-    ) -> None:
-        await self._speak(
-            SAMPLE, volume=volume, goose_voice=goose_voice, honks=honks, honk_volume=honk_volume
-        )
+    async def try_voice(self, *, volume: float, goose_voice: float, honk_volume: float) -> None:
+        await self._speak(SAMPLE, volume=volume, goose_voice=goose_voice, honk_volume=honk_volume)
 
     async def try_motors(self, motion: MotionSettings) -> None:
         async with self._lock:
@@ -129,16 +109,13 @@ class LucysBody:
         self._stack.callback(self._motors.close)
 
     async def _speak(
-        self, text: str, *, volume: float, goose_voice: float, honks: bool, honk_volume: float
+        self, text: str, *, volume: float, goose_voice: float, honk_volume: float
     ) -> None:
         if self._piper is None or self._speaker is None:
             raise LucyError("Lucy's voice is not loaded")
         # At the pace this goose voice needs, which may not be the saved one's.
-        voice: TextToSpeech = _Louder(self._piper.slowed(pitch_ratio(goose_voice)), volume)
-        if goose_voice > 0:
-            voice = GooseVoice(voice, goose_voice)
-        if honks:
-            voice = HonkingVoice(voice, GooseCalls(voice.sample_rate, volume=honk_volume))
+        louder = _Louder(self._piper.slowed(pitch_ratio(goose_voice)), volume)
+        voice = as_goose(louder, goose_voice=goose_voice, honk_volume=honk_volume)
         async with self._lock:
             clip = await render(voice, text)
             await self._speaker.enqueue(clip)
@@ -151,9 +128,7 @@ class SilentBody:
     async def say(self, text: str) -> None:
         log.info("(Lucy would say) %s", text)
 
-    async def try_voice(
-        self, *, volume: float, goose_voice: float, honks: bool, honk_volume: float
-    ) -> None:
+    async def try_voice(self, *, volume: float, goose_voice: float, honk_volume: float) -> None:
         raise ConfigError("Lucy's voice is not working in setup mode (see the journal)")
 
     async def try_motors(self, motion: MotionSettings) -> None:

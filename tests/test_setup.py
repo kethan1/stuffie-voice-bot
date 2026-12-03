@@ -14,17 +14,21 @@ import httpx
 import pytest
 
 from lucy.adapters.logbook import Logbook
-from lucy.app import SETUP_REQUEST, SetupHandover, _hand_over_to_setup, request_setup
 from lucy.config import Config, ConfigError, load_config
-from lucy.core.controller import Controller, SessionSettings
+from lucy.core.controller import Controller, Earcons, SessionSettings
 from lucy.core.conversation import Conversation
 from lucy.core.metrics import TurnTimer
 from lucy.core.motion import MotionSettings
-from lucy.core.phrases import Phrase, PhraseBook
-from lucy.core.pipeline import Brain, TurnPipeline, TurnSettings
-from lucy.core.safety import BLOCKED_WORDS, ReplyFilter, SafetyScreen
+from lucy.core.phrases import Phrase
+from lucy.core.safety import BLOCKED_WORDS, ReplyFilter
 from lucy.core.types import Concern, Outcome, TurnRecord
 from lucy.persona import LUCY, SetupLine
+from lucy.setup.handover import (
+    SETUP_REQUEST,
+    SetupHandover,
+    hand_over_at_wake_up,
+    request_setup,
+)
 from lucy.setup.hotspot import Hotspot, card_html, load_hotspot, new_hotspot
 from lucy.setup.http import Request as HttpRequest
 from lucy.setup.http import Response as HttpResponse
@@ -56,6 +60,7 @@ from tests.fakes import (
     FakeSpeaker,
     FakeSTT,
     FakeTTS,
+    make_pipeline,
     tone,
     until,
 )
@@ -375,10 +380,10 @@ class TestSettingsStore:
         path = tmp_path / "config.toml"
         path.write_text('log_level = "info"\n')
         store = SettingsStore(path, tmp_path)
-        store.update({"motors.motion.lead_s": 0.08, "session.greet_on_start": False})
+        store.update({"motors.motion.lead_s": 0.08, "session.awake_s": 30.0})
         config = load_config(path)
         assert config.motors.motion.lead_s == 0.08
-        assert not config.session.greet_on_start
+        assert config.session.awake_s == 30.0
 
     def test_undo_once(self, config_file: Path) -> None:
         original = config_file.read_text()
@@ -413,6 +418,11 @@ class TestSettingsStore:
         with pytest.raises(ConfigError, match="API key"):
             store.set_key("groq_api_key", "not a key")
 
+    def test_unticked_boxes_are_not_sent(self) -> None:
+        changes, _ = parse_section(SECTION["motors"], {"motors.motion.body_two_way": "on"})
+        assert changes["motors.motion.body_two_way"] is True
+        assert changes["motors.enabled"] is False
+
     def test_parse_section(self) -> None:
         form = {"tts.cloud.voice_id": "harper_32", "tts.cloud.volume": "1", "tts.volume": "abc"}
         form |= {
@@ -420,10 +430,8 @@ class TestSettingsStore:
             "session.awake_s": "45",
             "session.max_turns_per_hour": "60",
         }
-        form |= {"turn.speech_threshold_dbfs": "-50", "tts.honks": "on"}
+        form |= {"turn.speech_threshold_dbfs": "-50"}
         changes, problems = parse_section(SECTION["lucy"], form)
-        assert changes["tts.honks"] is True
-        assert changes["session.greet_on_start"] is False  # unticked boxes are not sent
         assert changes["session.max_turns_per_hour"] == 60
         assert any("Backup voice loudness: type a number" in p for p in problems)
         assert any("Honk loudness: use a number from 0 to 2" in p for p in problems)
@@ -441,16 +449,9 @@ class FakeBody:
     async def say(self, text: str) -> None:
         self.said.append(text)
 
-    async def try_voice(
-        self, *, volume: float, goose_voice: float, honks: bool, honk_volume: float
-    ) -> None:
+    async def try_voice(self, *, volume: float, goose_voice: float, honk_volume: float) -> None:
         self.voice_tries.append(
-            {
-                "volume": volume,
-                "goose_voice": goose_voice,
-                "honks": honks,
-                "honk_volume": honk_volume,
-            }
+            {"volume": volume, "goose_voice": goose_voice, "honk_volume": honk_volume}
         )
 
     async def try_motors(self, motion: MotionSettings) -> None:
@@ -535,10 +536,8 @@ LUCY_FORM = {
     "tts.cloud.volume": "1.1",
     "tts.volume": "0.7",
     "tts.goose_voice": "0.5",
-    "tts.honks": "on",
     "tts.honk_volume": "0.6",
     "session.earcon_volume": "1.2",
-    "volume.commands": "on",
     "session.awake_s": "60",
     "session.max_turns_per_hour": "100",
     "turn.speech_threshold_dbfs": "-52",
@@ -590,7 +589,7 @@ class TestPage:
             assert reply.headers["location"] == "/?done=saved"
             config = load_config(config_file)
             assert config.tts.volume == 0.7
-            assert not config.session.greet_on_start
+            assert config.session.awake_s == 60
             assert "Saved." in (await rig.client.get("/?done=saved")).text
 
     async def test_a_setting_lucy_would_refuse_is_explained_not_saved(
@@ -609,9 +608,7 @@ class TestPage:
         async with Rig(config_file) as rig:
             before = read(config_file)
             assert (await rig.post("/try-voice", **LUCY_FORM)).status_code == 204
-            assert rig.body.voice_tries == [
-                {"volume": 0.7, "goose_voice": 0.5, "honks": True, "honk_volume": 0.6}
-            ]
+            assert rig.body.voice_tries == [{"volume": 0.7, "goose_voice": 0.5, "honk_volume": 0.6}]
             assert (await rig.post("/try-motors", **MOTOR_FORM)).status_code == 204
             assert rig.body.motor_tries[0].beak_max_power == 0.9
             bad = MOTOR_FORM | {"motors.motion.beak_min_power": "0.95"}
@@ -717,7 +714,7 @@ class TestPage:
 
 
 def chat(conversation: int, heard: str, said: str = "Honk!") -> TurnRecord:
-    return TurnRecord(conversation, heard, said, brain="cloud")
+    return TurnRecord(conversation, heard, said)
 
 
 DISCLOSURE = TurnRecord(
@@ -727,7 +724,6 @@ DISCLOSURE = TurnRecord(
     Outcome.SCREENED,
     Concern.NEEDS_GROWN_UP,
     ("being-hurt",),
-    brain="cloud",
 )
 
 
@@ -751,7 +747,7 @@ class TestConversations:
         stopped = TurnRecord(
             2, "spell it", "Sure! Nope.", Outcome.STOPPED, Concern.OFF_LIMITS, ("blocked-word",)
         )
-        stopped = dataclasses.replace(stopped, drafted="It is spelled S H", brain="local")
+        stopped = dataclasses.replace(stopped, drafted="It is spelled S H")
         rig.wrote(chat(0, "why is the sky blue", "Sunlight!"), chat(0, "why?"), DISCLOSURE, stopped)
         async with rig:
             reply = await rig.client.get("/conversations")
@@ -763,7 +759,6 @@ class TestConversations:
             assert "a safety screen answered · may need a grown-up (being-hurt)" in text
             assert "a safety screen stopped her reply" in text
             assert "The model had written: It is spelled S H" in text
-            assert "answered offline" in text
             assert text.count('class="turn flagged"') == 2
             assert "All (3)" in text
             assert "Where a safety screen stepped in (2)" in text
@@ -844,18 +839,7 @@ class TestConversations:
         rig = Rig(config_file)
         lucy = Logbook(rig.logbook.path)
         tts, stt, model = FakeTTS(), FakeSTT("why is the sky blue"), FakeChat()
-        pipeline = TurnPipeline(
-            brain=Brain("cloud", stt, model),
-            tts=tts,
-            moderator=SafetyScreen(),
-            speaker=FakeSpeaker(),
-            indicator=FakeIndicator(),
-            phrases=PhraseBook(LUCY.lines, tts),
-            conversation=Conversation(4),
-            system_prompt=LUCY.system_prompt,
-            settings=TurnSettings(opening_honk_chance=0.0),
-            logbook=lucy,
-        )
+        pipeline = make_pipeline(stt=stt, chat=model, tts=tts, logbook=lucy)
         await pipeline.respond(tone(1.0), TurnTimer())
         stt.text = "my brother hits me"
         await pipeline.respond(tone(1.0), TurnTimer())
@@ -905,10 +889,9 @@ class TestConversations:
             reply = await rig.post("/save", **{"section": "logbook", "logbook.keep_days": "7"})
             assert reply.status_code == 303
             config = load_config(config_file)
-            assert not config.logbook.enabled  # the box was not ticked
             assert config.logbook.keep_days == 7
             text = (await rig.client.get("/conversations")).text
-            assert "Writing them down is turned off" in text
+            assert "She deletes them after 7 days." in text
             bad = await rig.post("/save", **{"section": "logbook", "logbook.keep_days": "-3"})
             assert bad.status_code == 400
             assert "use a number from 0 to 3650" in bad.text
@@ -961,25 +944,18 @@ class TestStarting:
             async def held(self, seconds: float) -> bool:
                 return self._held
 
-        class Pipeline:
-            def __init__(self) -> None:
-                self.said: list[Phrase] = []
+        announced: list[bool] = []
 
-            async def say(self, phrase: Phrase) -> None:
-                self.said.append(phrase)
+        async def announce() -> None:
+            announced.append(True)
 
-        class Notifier:
-            def stopping(self) -> None:
-                pass
-
-        config, pipeline, stop = Config(), Pipeline(), asyncio.Event()
+        config, stop = Config(), asyncio.Event()
         handover = SetupHandover(stop, {"RUNTIME_DIRECTORY": str(tmp_path)})
-        args = (pipeline, handover, Notifier())
-        assert not await _hand_over_to_setup(config, Wing(False), *args)  # type: ignore[arg-type]
-        assert not await _hand_over_to_setup(config, object(), *args)  # type: ignore[arg-type]
+        assert not await hand_over_at_wake_up(config, Wing(False), handover, announce)  # type: ignore[arg-type]
+        assert not await hand_over_at_wake_up(config, object(), handover, announce)  # type: ignore[arg-type]
         asyncio.get_running_loop().call_later(0.05, stop.set)  # systemd stops Lucy
-        assert await _hand_over_to_setup(config, Wing(True), *args)  # type: ignore[arg-type]
-        assert pipeline.said == [Phrase.SETUP]
+        assert await hand_over_at_wake_up(config, Wing(True), handover, announce)  # type: ignore[arg-type]
+        assert announced == [True]
         assert (tmp_path / SETUP_REQUEST).exists()
 
     async def test_handover_waits_to_be_stopped(self, tmp_path: Path) -> None:
@@ -1004,16 +980,13 @@ class TestStarting:
         handover = SetupHandover(stop, {"RUNTIME_DIRECTORY": str(tmp_path)}, wait_s=5.0)
         tts, speaker, indicator, mic = FakeTTS(), FakeSpeaker(), FakeIndicator(), FakeMic()
         chat, conversation = FakeChat(), Conversation(4)
-        pipeline = TurnPipeline(
-            brain=Brain("cloud", FakeSTT("Enter into setup mode."), chat),
+        pipeline = make_pipeline(
+            stt=FakeSTT("Enter into setup mode."),
+            chat=chat,
             tts=tts,
-            moderator=SafetyScreen(),
             speaker=speaker,
             indicator=indicator,
-            phrases=PhraseBook(LUCY.lines, tts),
             conversation=conversation,
-            system_prompt=LUCY.system_prompt,
-            settings=TurnSettings(),
             setup=handover,
         )
         controller = Controller(
@@ -1024,12 +997,14 @@ class TestStarting:
             power=FakePower(),
             conversation=conversation,
             warmers=[],
-            earcons=None,
-            settings=SessionSettings(greet_on_start=False),
+            earcons=Earcons.generate(tts.sample_rate),
+            settings=SessionSettings(),
         )
         button = FakeButton()
         serving = asyncio.create_task(controller.run(button))
         try:
+            await until(lambda: bool(tts.texts) and not controller.busy)  # her greeting
+            tts.texts.clear()
             for held, after in ((0.1, 5.0), (0.1, 0.2), (1.0, 0.2)):  # tap, tap, hold
                 button.press(at=button.now + after)
                 await until(lambda: mic.recording_now)

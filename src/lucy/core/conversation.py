@@ -15,8 +15,7 @@ The prompt is laid out to change as little as possible from one turn to the next
 Lucy's instructions, her notes, the exchanges, the new question. With notes,
 exchanges leave short-term memory several at a time instead of one every turn, so
 in between each prompt is the previous one with more on the end. A model server
-that keeps what it has already read (Ollama on the Pi does, and Groq can) then only
-reads the new part.
+that keeps what it has already read (Groq can) then only reads the new part.
 
 Everything here is held only in RAM and forgotten after a quiet period (see the
 controller), so the next child starts fresh. Lucy's memory is never written to disk.
@@ -61,13 +60,13 @@ class Passage:
 
 
 class Conversation:
-    def __init__(self, max_exchanges: int, *, notes: bool = False) -> None:
-        """``max_exchanges`` is the most Lucy keeps word for word. Without ``notes``, the
-        oldest is forgotten as each new one arrives. With them, the older half is due to
-        become notes (:meth:`due`) whenever that many are held."""
+    def __init__(self, max_exchanges: int) -> None:
+        """``max_exchanges`` is the most Lucy keeps word for word. Whenever that many are held,
+        the older half is due to become notes (:meth:`due`). Until the notes take them, the
+        oldest is forgotten as each new one arrives."""
         size = max(0, max_exchanges)
         self._exchanges: deque[Exchange] = deque(maxlen=size)
-        self._batch = max(1, size // 2) if notes and size else 0
+        self._batch = max(1, size // 2) if size else 0
         self._notes = ""
         self._era = 0
 
@@ -84,20 +83,15 @@ class Conversation:
         """Which conversation this is: it goes up each time she forgets (:meth:`clear`)."""
         return self._era
 
-    def prompt(
-        self, system_prompt: str, user_text: str, *, max_exchanges: int | None = None
-    ) -> list[Message]:
-        """Instructions with the notes, exchanges (all or the last ``max_exchanges``), question."""
-        exchanges = list(self._exchanges)
-        if max_exchanges is not None:
-            exchanges = exchanges[len(exchanges) - max_exchanges :] if max_exchanges > 0 else []
+    def prompt(self, system_prompt: str, user_text: str) -> list[Message]:
+        """Lucy's instructions with her notes, the exchanges she remembers, and the question."""
         # The notes come after the instructions, which never change, so a server's cache of
         # the instructions stays good when the notes are rewritten.
         system = system_prompt
         if self._notes:
             system = f"{system_prompt}\n\n{NOTES_HEADING} {self._notes}"
         messages = [Message(Role.SYSTEM, system)]
-        for exchange in exchanges:
+        for exchange in self._exchanges:
             messages.append(Message(Role.USER, exchange.asked))
             messages.append(Message(Role.ASSISTANT, exchange.answered))
         messages.append(Message(Role.USER, user_text))

@@ -21,13 +21,11 @@ from lucy.adapters.mixer import Mixer
 from lucy.adapters.power import CPUFREQ_ROOT
 from lucy.adapters.sound import import_sounddevice
 from lucy.adapters.speechify_tts import SpeechifySpeech
-from lucy.brains import build_cloud, build_local
-from lucy.config import Config, device, read_api_key, read_system_prompt
-from lucy.core.audio import Pcm, level_dbfs, trim_silence
+from lucy.assembly import build_cloud, connect_cloud_voice, load_on_device_voice, open_microphone
+from lucy.config import Config, device, read_api_key
+from lucy.core.audio import level_dbfs, trim_silence
 from lucy.core.errors import LucyError
 from lucy.core.speech import render
-from lucy.persona import LUCY
-from lucy.voices import connect_cloud_voice, load_on_device_voice
 
 OK, WARN, FAIL = "✔", "!", "✘"
 
@@ -36,10 +34,9 @@ Probe = Callable[[Config], Awaitable[str] | str]
 
 async def doctor(config: Config, config_path: Path | None, *, listen: bool) -> int:
     print(f"Lucy doctor (config: {config_path or 'built-in defaults'})")
-    probes: list[tuple[str, Probe]] = [("API key", api_key)]
-    if config.tts.cloud.enabled:
-        probes.append(("cloud voice key", cloud_voice_key))
-    probes += [
+    probes: list[tuple[str, Probe]] = [
+        ("API key", api_key),
+        ("cloud voice key", cloud_voice_key),
         ("on-device voice", voice),
         ("speaker", speaker),
         ("microphone", microphone),
@@ -48,18 +45,9 @@ async def doctor(config: Config, config_path: Path | None, *, listen: bool) -> i
         probes.append(("microphone level", microphone_level))
     if config.button.backend == "gpio":
         probes.append(("button GPIO", button_line))
-    if config.led.enabled:
-        probes.append(("LED GPIO", led_line))
     if config.motors.enabled:
         probes.append(("motors", motors))
-    if config.logbook.enabled:
-        probes.append(("logbook", logbook))
-    probes.append(("AI service", service))
-    if config.tts.cloud.enabled:
-        probes.append(("cloud voice", cloud_voice))
-    if config.local.enabled:
-        probes.append(("local speech model", local_speech))
-        probes.append(("local brain (Ollama)", local_brain))
+    probes += [("logbook", logbook), ("AI service", service), ("cloud voice", cloud_voice)]
     if config.power.manage_cpu_governor:
         probes.append(("CPU governor", cpu_governor))
     if config.power.manage_wifi:
@@ -225,13 +213,7 @@ def _routed(detail: str, route: sound_cards.Route | None, setting: str) -> str:
 
 
 async def microphone_level(config: Config) -> str:
-    from lucy.adapters.sound import SoundDeviceMicrophone
-
-    mic = SoundDeviceMicrophone(
-        sample_rate=config.audio.input_sample_rate,
-        device=device(config.audio.input_device),
-        card=config.audio.microphone_card,
-    )
+    mic = open_microphone(config, max_seconds=20.0)
     print("   … speak normally for 3 seconds")
     await mic.start()
     await asyncio.sleep(3.0)
@@ -249,10 +231,6 @@ async def microphone_level(config: Config) -> str:
 
 def button_line(config: Config) -> str:
     return _gpio_line(config.button.chip, config.button.line, "button")
-
-
-def led_line(config: Config) -> str:
-    return _gpio_line(config.led.chip, config.led.line, "LED")
 
 
 def _gpio_line(chip: str, line: int, label: str) -> str:
@@ -303,9 +281,7 @@ async def service(config: Config) -> str:
     finally:
         await cloud.api.aclose()
     available = {model.get("id") for model in body.get("data", []) if isinstance(model, dict)}
-    wanted = [config.stt.model, config.llm.model, config.llm.fallback_model]
-    if config.memory.notes:
-        wanted.append(config.memory.model)
+    wanted = [config.stt.model, config.llm.model, config.llm.fallback_model, config.memory.model]
     missing = [model for model in wanted if model and model not in available]
     if missing:
         raise LucyError(f"model(s) not offered by the API: {', '.join(missing)}")
@@ -340,37 +316,3 @@ async def wifi_power_save(config: Config) -> str:
     if process.returncode != 0:
         raise Warning(err.decode().strip() or "cannot query power save")
     return f"{interface}: {out.decode().strip()}"
-
-
-async def local_speech(config: Config) -> str:
-    local = build_local(config)
-    assert local is not None
-    try:
-        started = time.perf_counter()
-        await local.stt.preload()
-        loaded_s = time.perf_counter() - started
-        started = time.perf_counter()
-        await local.stt.transcribe(Pcm.silence(2.0, 16_000))
-        run_s = time.perf_counter() - started
-    finally:
-        await local.aclose()
-    return f"{config.local.stt_model.name} loaded in {loaded_s:.1f}s, 2 s of audio in {run_s:.1f}s"
-
-
-async def local_brain(config: Config) -> str:
-    local = build_local(config)
-    assert local is not None
-    try:
-        body = await local.api.get_json("models")
-        available = {str(m.get("id")) for m in body.get("data", []) if isinstance(m, dict)}
-        if config.local.model not in available:
-            raise LucyError(
-                f"Ollama has no {config.local.model!r} (installed: {', '.join(sorted(available))})"
-                f"; run: ollama pull {config.local.model}"
-            )
-        started = time.perf_counter()
-        await local.preload(read_system_prompt(config, LUCY.system_prompt))
-        ready_s = time.perf_counter() - started
-    finally:
-        await local.aclose()
-    return f"{config.local.model} loaded and answered in {ready_s:.1f}s"

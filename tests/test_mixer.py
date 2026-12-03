@@ -83,7 +83,7 @@ def test_a_second_control_of_a_name_keeps_its_index() -> None:
 
 def test_a_card_with_no_playback_volume() -> None:
     scontents = "Simple mixer control 'Mic',0\n  Capabilities: cvolume\n"
-    assert Mixer("MAX98357A", run=Amixer(scontents)).set_db(-9.0) is None
+    assert Mixer("NoMixer", run=Amixer(scontents)).set_db(-9.0) is None
 
 
 def test_a_card_that_is_not_there_is_looked_up_again_later() -> None:

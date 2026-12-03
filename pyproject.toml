@@ -23,9 +23,6 @@ dependencies = [
 # Only needed on the Pi (or any Linux board with a GPIO character device). The marker lets
 # `make dev` work on a Mac, where gpiod cannot be built.
 pi = ["gpiod>=2.2,<3; sys_platform == 'linux'"]
-local = [
-    "faster-whisper>=1.1,<2",
-]
 
 [project.scripts]
 lucy = "lucy.cli:main"
@@ -76,5 +73,5 @@ warn_unreachable = true
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["sounddevice", "onnxruntime", "piper", "piper.*", "gpiod", "gpiod.*", "faster_whisper"]
+module = ["sounddevice", "onnxruntime", "piper", "piper.*", "gpiod", "gpiod.*"]
 ignore_missing_imports = true

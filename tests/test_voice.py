@@ -9,13 +9,13 @@ import pytest
 from lucy.adapters.openai_api import ApiClient
 from lucy.adapters.piper_tts import slowed_length_scale
 from lucy.adapters.speechify_tts import SpeechifySpeech
+from lucy.assembly import build_voice
 from lucy.config import Config, ConfigError, load_config
 from lucy.core.audio import Pcm
 from lucy.core.errors import ContentRefused, RateLimited, ServiceError, ServiceUnreachable
 from lucy.core.goose_voice import GooseVoice
 from lucy.core.honk import HonkingVoice
 from lucy.core.speech import FallbackVoice, render
-from lucy.voices import build_voice
 from tests.fakes import RATE, FakeTTS
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -301,13 +301,14 @@ class TestBuildVoice:
     @staticmethod
     def config(tmp_path: Path, toml: str = "") -> Config:
         path = tmp_path / "c.toml"
-        path.write_text("[tts]\nhonks = false\ngoose_voice = 0.0\n" + toml)
+        path.write_text("[tts]\ngoose_voice = 0.0\n" + toml)
         return load_config(path)
 
     async def test_without_a_key_the_on_device_voice_speaks(self, tmp_path: Path) -> None:
         on_device = piper_at()
         voice = build_voice(self.config(tmp_path), on_device)  # type: ignore[arg-type]
-        assert voice.tts is on_device
+        assert isinstance(voice.tts, HonkingVoice)
+        assert voice.tts._tts is on_device
         assert voice.warmers == ()
 
     async def test_honks_whichever_voice_speaks(self) -> None:
@@ -325,7 +326,8 @@ class TestBuildVoice:
         monkeypatch.setenv("SPEECHIFY_API_KEY", "sk-test")
         voice = build_voice(self.config(tmp_path), piper_at())  # type: ignore[arg-type]
         try:
-            assert isinstance(voice.tts, FallbackVoice)
+            assert isinstance(voice.tts, HonkingVoice)
+            assert isinstance(voice.tts._tts, FallbackVoice)
             assert voice.cloud is not None
             assert voice.cloud.sample_rate == 22_050  # the speaker plays either voice
             assert voice.warmers == (voice.api,)
@@ -347,11 +349,15 @@ class TestBuildVoice:
             assert voice.api is not None
             await voice.api.aclose()
 
-    async def test_can_be_turned_off(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("SPEECHIFY_API_KEY", "sk-test")
+    async def test_the_on_device_voice_alone_when_asked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SPEECHIFY_API_KEY", "sk-test")  # as `lucy say --on-device` does
         on_device = piper_at()
-        config = self.config(tmp_path, "[tts.cloud]\nenabled = false\n")
-        assert build_voice(config, on_device).tts is on_device  # type: ignore[arg-type]
+        voice = build_voice(self.config(tmp_path), on_device, cloud=False)  # type: ignore[arg-type]
+        assert isinstance(voice.tts, HonkingVoice)
+        assert voice.tts._tts is on_device
+        assert voice.api is None
 
     def test_cloud_settings_are_validated(self, tmp_path: Path) -> None:
         path = tmp_path / "c.toml"

@@ -24,7 +24,7 @@ latency, power, safety, and reliability were engineered.
 | **Maintainability** | A student team can read, test, and change it. The core logic is pure Python and is tested without hardware. |
 
 Hard constraints: a Raspberry Pi 4B with 4 GB RAM, a 32 GB microSD card, a
-microphone, a speaker, and the decision from the research assignment
+USB microphone, a USB speaker, and the decision from the research assignment
 (`instructions.pdf`): **GroqCloud (`whisper-large-v3-turbo` +
 `openai/gpt-oss-20b`) with Piper text-to-speech on the Pi.** Piper turned out
 to sound too robotic for a toy that is meant to feel alive, so Lucy now speaks
@@ -36,17 +36,14 @@ that never fails (§3, §5.5).
 ## 2. System overview
 
 ```
- ┌──────────────────────── Lucy (plush goose) ─────────────────────────┐
- │                                                                      │
- │  wing button ──GPIO17──┐                ┌──I2S──► MAX98357A ─► speaker│
- │  eye LED ◄────GPIO27───┤  Raspberry Pi  │                             │
- │  USB microphone ──USB──┤  4B · 4 GB     ├──PWM+GPIO─► L293D ───┬► beak│
+ ┌───────────────────────── Lucy (plush goose) ──────────────────────────┐
+ │                                                                       │
+ │  wing button ──GPIO17──┐                ┌──USB──► speaker             │
+ │  USB microphone ──USB──┤  Raspberry Pi  │                             │
+ │                        │  4B · 4 GB     ├──PWM+GPIO─► L293D ───┬► beak│
  │                        │                │ motor battery ─►VCC2 └► body│
  │                        │                ├──Wi-Fi──┐                   │
- │                        └───────┬────────┘         │                   │
- │      optional offline brain    │ localhost        │                   │
- │      faster-whisper tiny.en ◄──┤                  │                   │
- │      Ollama · gemma3:1b ◄──────┘                  │                   │
+ │                        └────────────────┘         │                   │
  └───────────────────────────────────────────────────┼───────────────────┘
                                                      │ HTTPS (HTTP/2, one connection per service)
                               ┌──────────────────────┴───────────────┐
@@ -66,10 +63,8 @@ stays loaded **on the Pi** as her backup voice. It speaks whenever the cloud
 voice cannot (no network, no free characters left, a failing service), so Lucy
 can always speak, error messages included.
 
-With `install.sh --local-backup`, Lucy also gets an **offline brain** on the Pi
-itself: speech recognition with faster-whisper and replies from Gemma 3 1B served
-by Ollama. It is slower, so it is used only when GroqCloud cannot be reached
-(§5.4).
+Without GroqCloud, Lucy can neither understand a question nor answer it, so
+she says so, and asks a grown-up to check the Wi-Fi (§5.4).
 
 ---
 
@@ -77,12 +72,11 @@ by Ollama. It is slower, so it is used only when GroqCloud cannot be reached
 
 | Area | Choice | Why (and what was rejected) |
 |---|---|---|
-| **OS** | Raspberry Pi OS **Lite**, 64-bit (Trixie or Bookworm) | First-class Pi kernel, firmware, Wi-Fi, I2S overlays, and libgpiod. Prebuilt aarch64 wheels exist for every dependency. *Lite* means no desktop, compositor, or display stack. DietPi saves little over a tuned Lite install and adds another layer. Buildroot or Yocto would boot faster and idle lower, but are far beyond what a student team can maintain. Ubuntu Server has weaker Pi-specific tooling. |
+| **OS** | Raspberry Pi OS **Lite**, 64-bit (Trixie or Bookworm) | First-class Pi kernel, firmware, Wi-Fi, device-tree overlays (the motors' PWM), and libgpiod. Prebuilt aarch64 wheels exist for every dependency. *Lite* means no desktop, compositor, or display stack. DietPi saves little over a tuned Lite install and adds another layer. Buildroot or Yocto would boot faster and idle lower, but are far beyond what a student team can maintain. Ubuntu Server has weaker Pi-specific tooling. |
 | **Speech-to-text** | Groq `whisper-large-v3-turbo` | Fast (hundreds of times real time), accurate on children's speech, and on the same API and connection as the LLM. Local Whisper on a Pi 4 would take seconds per utterance and eat the RAM Piper needs. |
 | **LLM** | Groq `openai/gpt-oss-20b`, `reasoning_effort=low` | About 1,000 tokens/s on Groq, so a whole 40-word answer arrives in well under a second. Low reasoning effort keeps hidden "thinking" to a few dozen tokens. |
 | **LLM fallback** | Groq `openai/gpt-oss-120b` | Free-tier limits are per model, so falling back on a 429 roughly doubles the usable daily quota. It accepts the same request parameters. (`llama-3.1-8b-instant` was retired from the free tier in Aug 2026.) |
 | **Notes** (memory) | Groq `qwen/qwen3.8-27b`, `reasoning_effort=none` | Rewrites Lucy's notes on a conversation every third turn, in the background (§5.9). A model of its own because Groq's limits are per model: note-taking never uses up the tokens-per-minute allowance of the models that answer children. With reasoning off, a rewrite takes 0.15–0.5 s. It was also the most careful of the three models tried: on the same test conversations both gpt-oss models wrote down a school's name and a "rule" a child had made up for Lucy, and Qwen left both out. |
-| **Offline brain** (optional) | faster-whisper `tiny.en` (int8) + Ollama serving `gemma3:1b` | Used only when Groq is unreachable. Gemma 3 1B (~0.8 GB) is the local model the research chose, and it fits in 4 GB beside Piper. Ollama is what the Raspberry Pi Foundation tutorial uses, detects the Pi 4's CPU features at run time, and speaks the same OpenAI-compatible protocol, so no new chat code was needed. Local speech recognition is required too: without the cloud, Groq's Whisper is gone as well. faster-whisper installs from prebuilt wheels; whisper.cpp would have to be compiled on the Pi. |
 | **Voice** (text-to-speech) | Speechify `simba-3.2`, voice `harper_32`, streamed as 22.05 kHz PCM | Natural: 11th of 103 voices in Artificial Analysis's blind TTS arena (Nov 2026). Built for streaming: about 60 ms from request to first audio on Speechify's side. Free plan: 500,000 characters a month (roughly 3,000 replies) with no credit card, and requests are refused rather than billed when it runs out. Rejected: **Kokoro** (82M, the best open model for its size) runs slower than real time even on an unoptimised Pi 5, and a Pi 4 is 2–3× slower. **Groq Orpheus** allows 100 requests a day. **ElevenLabs** and **Cartesia** offer about 20,000 free characters a month. **OpenAI** `gpt-4o-mini-tts` was slow to first audio in independent tests (p95 near 4 s). **Gemini TTS** terms forbid apps likely to be used by under-18s. **Google Chirp 3 HD** needs a credit card and ranks well below. **Azure**'s free tier excludes its HD voices. |
 | **Backup voice** | Piper (`piper-tts` 1.x), voice `en_US-lessac-medium` | Runs faster than real time on a Pi 4 with no network, key, or quota. Always loaded, so it can take over mid-conversation. Lessac (trained on a professional narrator's recordings) replaced the original `amy` voice. |
 | **Moderation** | On-device distress screen + system prompt + gpt-oss safety training | Groq retired Llama Guard 4 in March 2026. Its replacement (`gpt-oss-safeguard-20b`) is a preview model at 3 requests/minute on the free tier, so it cannot screen every turn. See §8. |
@@ -90,7 +84,7 @@ by Ollama. It is slower, so it is used only when GroqCloud cannot be reached
 | **GPIO** | libgpiod v2 (`gpiod`) | The supported interface on current kernels (sysfs and RPi.GPIO are deprecated). Edges arrive through a file descriptor in the event loop, with kernel debouncing and kernel timestamps: no threads, no polling. |
 | **Motors** | L293D dual H-bridge; the Pi's hardware PWM (`pwm-2chan` overlay, sysfs) at 20 kHz on its enable pins | Two small DC motors (beak, body) on their own battery. Hardware PWM uses no CPU, thread, or timer, and at 20 kHz it is above hearing, so the motors do not whine. Each speed change is one sysfs write of a few microseconds. Rejected: software PWM (`lgpio`, `pigpio`) needs a thread or daemon that wakes the CPU thousands of times a second; a servo HAT adds an I2C chip and needs a different mechanism; on/off drive cannot open the beak part-way. One PWM channel on the enable pin plus two direction lines per motor covers both directions, and lets a stopped motor coast instead of braking (§5.7). |
 | **Concurrency** | `asyncio` + a few dedicated threads | Network streaming, timers, and button events are all I/O-bound and event-driven. CPU-bound synthesis runs in one worker thread (onnxruntime releases the GIL). |
-| **HTTP** | `httpx` with HTTP/2 (thin client, no vendor SDK) | One multiplexed TLS connection for every request, pre-warmed on button press. Avoiding the SDK avoids its pydantic import cost and keeps the client provider-neutral (Groq, OpenAI, Ollama all speak this protocol). |
+| **HTTP** | `httpx` with HTTP/2 (thin client, no vendor SDK) | One multiplexed TLS connection for every request, pre-warmed on button press. Avoiding the SDK avoids its pydantic import cost and keeps the client provider-neutral (Groq, OpenAI, and others speak this protocol). |
 | **Conversation log** | SQLite, one file, through Python's built-in `sqlite3` | No new dependency. Each turn is one atomic, crash-safe insert, so a toy that gets unplugged never leaves a broken file. Paging, counting, and deleting are single queries, and any SQLite tool can read it. Rejected: a JSON-lines file (a power cut can tear its last line, and deleting or paging means rewriting it); the system journal (kept in RAM by `--tune`, mixed with everything else, and readable by any admin tool). |
 | **Config** | One strict TOML file + systemd credentials | Typos fail at start-up. API keys are never in the file or the environment of other processes. |
 | **Process supervision** | systemd (`Type=notify`, watchdog, sandbox) | Readiness, self-healing restarts, log capture, and a tight security sandbox, all built into the OS. |
@@ -103,7 +97,8 @@ by Ollama. It is slower, so it is used only when GroqCloud cannot be reached
 Lucy uses a **ports-and-adapters** (hexagonal) structure. The core is pure
 application logic: it knows nothing about Groq, Speechify, Piper, PortAudio, or GPIO. It
 talks only to small interfaces (`lucy.core.ports`). Adapters implement those
-interfaces, and a single composition root wires them together.
+interfaces. One module, `lucy.assembly`, builds every adapter from the
+configuration, and `lucy.app` wires them into the core.
 
 ```
                  ┌──────────────────────── lucy.core (pure) ─────────────────────────┐
@@ -112,7 +107,7 @@ interfaces, and a single composition root wires them together.
   (port)         │  (state machine)    (stream STT→LLM→TTS→speaker)                    │
                  │       │                  │  uses: SentenceChunker, to_speakable,    │
                  │       │                  │        SafetyScreen, ReplyFilter, TurnTimer│
-                 │       │                  │  thinks with: Brain (cloud) → Brain (local) │
+                 │       │                  │  thinks with: Whisper → FallbackChat (Groq) │
                  │       │                  │  speaks with: FallbackVoice (cloud → Piper) │
                  │       │                  │  moves with:  Puppeteer (beak, body)        │
                  │       │                  │  remembers:   Conversation, NoteTaker       │
@@ -123,30 +118,30 @@ interfaces, and a single composition root wires them together.
                  └──────────────▲──────────────────────────▲──────────────────────────┘
                                 │ implements               │ implements
    lucy.adapters ──────────────┴──────────────────────────┴─────────────────────────
-     gpio.py        GpioButton, LedIndicator, GpioOutput (libgpiod)
+     gpio.py        GpioButton, GpioOutput (libgpiod)
      motors.py      L293d, HBridge, SysfsPwm (Lucy's motors: hardware PWM + GPIO)
      sound.py       SoundDeviceMicrophone, SoundDeviceSpeaker (PortAudio)
      speechify_tts.py  SpeechifySpeech (Lucy's voice: streamed PCM over the HTTP client below)
      piper_tts.py   PiperSpeech (onnxruntime; the backup voice)
      cloud.py       WhisperTranscriber, StreamingChat, FallbackChat
-     local_stt.py   FasterWhisperTranscriber (on-device speech for the offline brain)
      openai_api.py  ApiClient (httpx, HTTP/2, prewarm, error translation)
      power.py       PowerManager, CpuGovernor, WifiPowerSave
      logbook.py     Logbook (SQLite: every conversation, for grown-ups to read in setup mode)
-     console.py     KeyboardButton, LogIndicator (bring-up / development)
+     console.py     KeyboardButton (bring-up / development), LogIndicator (status without motors)
 
-   lucy.app         composition root: config → adapters → core; lifecycle and shutdown
-   lucy.brains      assembles the cloud brain (Groq) and the optional local brain (Ollama)
-   lucy.voices      assembles Lucy's voice: Speechify, backed by Piper (or Piper alone)
-   lucy.motors      assembles her motors and the Puppeteer (or none: she keeps still)
+   lucy.assembly    builds each part from the config: the cloud brain (Groq), her voice
+                    (Speechify, backed by Piper, or Piper alone), speaker, mic, motors and
+                    the Puppeteer (or none: she keeps still), button, power, logbook
+   lucy.app         `lucy run`: the parts into the core, the whole into systemd; shutdown
    lucy.platform    systemd notify/watchdog, journald-aware logging
-   lucy.tools       `lucy doctor`, `lucy bench`
-   lucy.setup       setup mode: her own hotspot, the settings page, NetworkManager (§5.8)
+   lucy.doctor      `lucy doctor`
+   lucy.setup       setup mode: her own hotspot, the settings page, NetworkManager, and how
+                    a running Lucy hands over to it (handover.py) (§5.8)
    lucy.persona     Lucy's system prompt and fixed lines
 ```
 
 **Dependency rule:** `lucy.core` imports nothing from `lucy.adapters`,
-`lucy.app`, or any hardware or network library (numpy is the only third-party
+`lucy.assembly`, `lucy.app`, or any hardware or network library (numpy is the only third-party
 import). Because of this, the whole conversation flow (barge-in,
 timeouts, error phrases, power transitions) is unit-tested with in-memory fakes
 (`tests/fakes.py`) on any laptop.
@@ -157,8 +152,8 @@ types. The core maps those to what Lucy *says* (`pipeline.phrase_for`):
 
 | Error | Lucy says |
 |---|---|
-| `ServiceUnreachable` (no Wi-Fi, DNS failure) | "I can't reach my thinking cloud right now. Can a grown-up check the Wi-Fi?" |
-| `RateLimited` (HTTP 429) | "My goose brain needs a little rest. Let's talk again in a minute!" |
+| `ServiceUnreachable` (no Wi-Fi, DNS failure) | "Uh oh, I can't reach my thinking cloud right now. Can a grown-up check the Wi-Fi?" |
+| `RateLimited` (HTTP 429) | "Whew, my goose brain needs a quick rest. Let's talk again in a minute!" |
 | `AuthenticationError`, `AudioDeviceError`, `ConfigError` | "Something inside me needs a grown-up's help." |
 | `ContentRefused` (the reply screen or the cloud voice's content screen refused a sentence) | Lucy stops at once and says the safety line that fits (§8.1), for example "Nope, that one's off my goose menu. A grown-up you trust is the one to ask." |
 | anything else | "My thoughts got all tangled up. Can you ask me again?" |
@@ -180,7 +175,7 @@ types. The core maps those to what Lucy *says* (`pipeline.phrase_for`):
 
 * **Press:** stop any speech and cancel any turn in flight (barge-in), switch to
   the ACTIVE power profile, pre-warm the HTTPS connection, open the
-  microphone, light the LED, and play a short rising chime.
+  microphone, still the motors (§5.7), and play a short rising chime.
 * **Release (held):** close the microphone, play a "got it" chime, and start a
   turn. Kernel timestamps mean the "held" time is measured at the button
   itself, not when Python got around to it.
@@ -239,51 +234,29 @@ whatever Lucy had already said is kept in the conversation, so a follow-up
 | `tts` worker | Piper synthesis (onnxruntime, 3 intra-op threads), only when the backup voice speaks | No (spinning disabled) |
 | PortAudio output callback | feed the speaker | Only while the speaker is open (a conversation is active) |
 | PortAudio input callback | capture the mic | Only while the wing is squeezed |
-| `local-stt` worker (optional) | faster-whisper, only when the cloud is unreachable | No |
 | GPIO | none: edges arrive on a file descriptor in the event loop | No |
 | Motors | none: the PWM runs in hardware, and each move is an event-loop timer (§5.7) | No (timers exist only while she speaks) |
 
-### 5.4 When the cloud is unreachable: the offline brain
+### 5.4 When the cloud is unreachable
 
-A turn is answered by a `Brain`: a speech-to-text plus a chat model. The cloud
-brain is Groq. The optional local brain is faster-whisper plus Ollama on the Pi.
-
-```
- release ─► cloud known down? ──yes──► local brain ─► "let me think with my own goose brain"
-               │ no
-               ▼
-           Groq Whisper ── connect fails ──► local brain (+ that line) ─► local Whisper
-               ▼
-           Groq gpt-oss ── connect fails before the first word ──► local brain (+ that line)
-```
+Lucy hears and thinks only in the cloud: without Groq she cannot understand a
+question, let alone answer it. So a turn whose connection fails ends with a
+fixed line, rendered ahead of time and replayed from memory (§6.2): "Uh oh, I
+can't reach my thinking cloud right now. Can a grown-up check the Wi-Fi?"
 
 * **Only for unreachability.** Connection failures (no Wi-Fi, DNS failure,
-  connect timeout) move a turn to the local brain. A rate limit still falls
-  back to gpt-oss-120b, and a bad API key still asks for a grown-up. Those are
-  problems another *cloud* model or a person must fix, and a slower local
-  answer would hide them.
-* **Outages are remembered.** The HTTP client marks Groq unreachable after a
-  failed connection, and keeps it marked until any request gets an HTTP
-  response back. Later turns go straight to the local brain instead of waiting
-  on a connect timeout each time. While Groq is marked down, the press-time
-  connection warm-up (§6.2) doubles as a recovery probe, so Lucy returns to the
-  cloud on the first turn after the network comes back.
-* **Never two brains in one answer.** The switch can only happen before the
-  first word of a reply, exactly like the 20B → 120B fallback.
-* **Expectations are set.** A 1B model on a Pi 4 takes several seconds, so Lucy
-  first says "My cloud is far away right now, so let me think all by myself."
-  The line is pre-rendered, queued without waiting, and covers most of the
-  delay.
-* **Smaller prompts.** The local model gets only the last 2 exchanges (the cloud
-  gets up to 6), because reading a prompt is slow on a Pi 4. It also gets the
-  notes Lucy already has (§5.9), which it reads once: Ollama keeps what it has
-  read of a prompt, so the system prompt is evaluated at start-up (`preload`),
-  the notes on the first offline turn, and after that only what is new. No
-  notes are written while offline.
-* **Resident models.** Both models are loaded at start-up, after Lucy is
-  already awake, and stay in RAM (about 1.2 GB together). Idle RAM costs no
-  power, while reading 0.8 GB from an SD card mid-conversation would cost a
-  child tens of seconds.
+  connect timeout) get that line. A rate limit still falls back to
+  gpt-oss-120b, and a bad API key still asks for a grown-up.
+* **Outages are remembered.** The HTTP client marks a service unreachable
+  after a failed connection, and keeps it marked until any request gets an
+  HTTP response back. Meanwhile her notes (§5.9) and her cloud voice (§5.5)
+  skip it at once instead of waiting on a connect timeout each time. Every
+  press still tries Groq, and the press-time connection warm-up (§6.2) doubles
+  as a recovery probe, so Lucy answers again on the first turn after the
+  network comes back.
+* **Setup mode still works.** Holding her wing at wake-up, and the start by
+  herself when no network connects, need no network. Only asking by voice
+  does, because she must hear the words (§5.8).
 
 ### 5.5 Lucy's voice: the cloud first, Piper standing by (`core/speech.py`)
 
@@ -305,8 +278,8 @@ brain is Groq. The optional local brain is faster-whisper plus Ollama on the Pi.
   voice rest for a minute (longer if Speechify's `Retry-After` asks), and a
   failed connection marks it unreachable until the press-time warm-up (§6.2)
   gets an answer again. Meanwhile every sentence goes straight to Piper.
-* **One voice per sentence.** Like the brains (§5.4), the switch happens only
-  before a sentence's first audio.
+* **One voice per sentence.** Like the 20B → 120B fallback, the switch happens
+  only before a sentence's first audio.
 * **Fixed lines follow the voice.** Lines rendered by Piper while the cloud
   voice was away are dropped from the cache when it comes back, so the next
   "I didn't hear that" is in Lucy's usual voice again.
@@ -378,8 +351,8 @@ mixer. Lucy sets it to `volume.speaker_db` plus the requested change, up to
 `volume.speaker_max_db`, whenever the volume changes and each time she opens
 her speaker, so a speaker swapped or plugged back in gets her level, not its
 own default. Audio samples are never amplified or attenuated for these volume
-commands. If a card has no playback mixer, such as the I2S amplifier, voice
-commands cannot change its volume. The motors see each clip as it was made, so
+commands. If a card has no playback mixer, voice commands cannot change its
+volume. The motors see each clip as it was made, so
 her beak opens as wide at any volume.
 She confirms at the new level ("Honk! Is this better?", or "this is as loud as
 this goose goes!"). The volume lasts until she is turned off, so a grown-up's
@@ -534,16 +507,17 @@ tap, hold, and "enter setup mode". The controller notices the taps (§5.1) and
 marks the turn. The pipeline matches the words on the Pi, after the safety
 screen, as it does a volume request: no model is involved. Lucy says "Setup
 time!" in full, writes the same request file as the wake-up gesture
-(`SetupHandover` in `app.py`), and waits for systemd to stop her. It takes both
-halves on purpose. The words alone are an ordinary question for the model, so
+(`SetupHandover` in `setup/handover.py`), and waits for systemd to stop her.
+It takes both halves on purpose. The words alone are an ordinary question for the model, so
 a child saying them, or a story that contains them, changes nothing. The knock
 alone is an ordinary turn. The words are short and loosely matched ("go into
 set-up mode", "start setup"), but not as a question or with a "don't". She has
-to hear them, so offline this needs her own brain (§5.4); otherwise she says
-she cannot reach her thinking cloud, as for any question. If setup mode cannot
-start (it is not installed, or she is on a laptop), she says so, and takes the
-request back so that it cannot start setup mode out of the blue later.
-`setup.voice_command = false` turns all of this off.
+to hear them, and she hears through the cloud, so this needs the network.
+Offline she says she cannot reach her thinking cloud, as for any question, and
+the wake-up hold or the start by herself is the way in (§5.4). If setup mode
+cannot start (it is not installed, or she is on a laptop), she says so, and
+takes the request back so that it cannot start setup mode out of the blue
+later.
 
 **Why a hotspot, not a page on the school network.** The page must work
 before Lucy is on any network, and school networks often block devices from
@@ -643,13 +617,12 @@ prompt does not grow however long a child talks to her.
   instructions, which never change, and exchanges leave three at a time, not
   one each turn. Two prompts out of three are therefore the previous prompt
   with one exchange added, which a server that keeps what it has read can
-  skip. Ollama does (§5.4). Groq documents such a cache for the gpt-oss models,
+  skip. Groq documents such a cache for the gpt-oss models,
   but it registered no hits in our tests (Nov 2026), and reading the whole
   prompt took Groq about 0.1 s, so nothing here depends on it.
 * **Failing is forgetting.** If the note model is unreachable, rate-limited,
   or withdrawn, short-term memory drops its oldest exchange as each new one
-  arrives, exactly as it does with `memory.notes = false`, and the note-taker
-  rests for a minute before it tries again. `lucy doctor` checks that the
+  arrives, and the note-taker rests for a minute before it tries again. `lucy doctor` checks that the
   model is offered.
 * **What may be noted** is decided three times, because the notes become part
   of every later prompt. The note-taker's instructions say what is worth a
@@ -689,9 +662,10 @@ setup mode (§5.8).
   screen stepped in and which pattern matched, and what the model had written
   when its reply was stopped. No audio, ever. Turns without words (a tap, "I
   didn't hear that", her greeting) are not rows, and neither are her notes.
-* **One place, however a turn ends.** The row is written in the `finally` of
-  `TurnPipeline.respond`, so a child who squeezes the wing again half-way
-  through "please tell a grown-up" has still left a row.
+* **One place, however a turn ends.** `TurnPipeline._finish`, in the `finally`
+  of `TurnPipeline.respond`, keeps every turn both in her memory (§5.9) and in
+  the logbook, so a child who squeezes the wing again half-way through "please
+  tell a grown-up" has still left a row.
 * **No turn waits.** `record()` hands the row to one worker thread and
   returns. The write (an insert and its fsync: a few milliseconds on a laptop,
   more on an SD card, not yet measured on the Pi) happens after the reply, off
@@ -722,7 +696,7 @@ setup mode (§5.8).
   other write, and `lucy-persist` copies it to the card whenever setup mode
   ends. Conversations since then are lost if she is unplugged first.
 * **Not encrypted.** Whoever has the SD card, or her setup card (§10), can
-  read it. `logbook.enabled = false` writes nothing.
+  read it.
 
 ---
 
@@ -732,8 +706,8 @@ setup mode (§5.8).
 
 The figures below are design targets and estimates for a Pi 4 on decent
 Wi-Fi, measured from the moment the wing is released. **Measure the real
-numbers on your device with `lucy bench`**. Every live turn also logs its
-own breakdown (`stt=… first_token=… first_synth=… first_audio=…`).
+numbers on your device**: every live turn logs its own breakdown in the
+journal (`turn complete: stt=… first_token=… first_synth=… first_audio=…`).
 
 | Stage | Estimate | What keeps it small |
 |---|---|---|
@@ -747,11 +721,6 @@ own breakdown (`stt=… first_token=… first_synth=… first_audio=…`).
 | *(Piper instead, whole sentence)* | *~200–800 ms* | Warmed-up session, cores at full clock (ACTIVE governor). Only when the cloud voice cannot speak |
 | Audio output buffer | ~80 ms | `output_latency_s` |
 | **First word heard** | **≈ 0.7–1.5 s** | |
-
-Offline turns are much slower. Rough estimates for a Pi 4 (measure with
-`lucy bench --brain local`): local speech recognition 1–3 s, then the first
-sentence from Gemma 3 1B after another 3–8 s (a few tokens per second). The "own
-goose brain" line plays during that wait.
 
 ### 6.2 Techniques used
 
@@ -791,11 +760,11 @@ A Raspberry Pi 4 has no suspend state, so power is saved by removing work,
 radios, and wake-ups. Lucy switches between three **power profiles**
 (`adapters/power.py`):
 
-| Profile | When | CPU governor | Wi-Fi power save | Speaker stream / amp |
+| Profile | When | CPU governor | Wi-Fi power save | Speaker stream |
 |---|---|---|---|---|
-| ACTIVE | wing pressed → reply finished | `performance` | off | open / on |
-| STANDBY | first `awake_s` (45 s) after a turn | `ondemand` | off | open / on |
-| DORMANT | after that, until the next press | `powersave` | **on** | **closed / off** |
+| ACTIVE | wing pressed → reply finished | `performance` | off | open |
+| STANDBY | first `awake_s` (45 s) after a turn | `ondemand` | off | open |
+| DORMANT | after that, until the next press | `powersave` | **on** | **closed** |
 
 Waking from DORMANT costs nothing noticeable. The governor switch is a sysfs
 write (microseconds), Wi-Fi power save is switched off while the child is
@@ -813,9 +782,6 @@ Process-level savings:
 * **onnxruntime spinning disabled** (`session.intra_op.allow_spinning=0`). By
   default its worker threads busy-wait after each inference, which keeps every
   core hot between sentences.
-* **Amplifier gating.** With the `max98357a` overlay the kernel drives the amp's
-  SD pin from the PCM state, so closing the speaker stream powers the amp down
-  (and silences idle hiss inside the plush).
 
 **Motors rest.** Whenever nothing is moving both enable pins are low, so the
 L293D's outputs are off. It has no sleep mode, so its logic still draws a
@@ -823,10 +789,6 @@ little from the Pi's 5 V. The PWM runs
 in hardware, and moves are event-loop timers that exist only while Lucy
 speaks. The motors run from their own battery, so they never draw from the
 Pi's supply.
-
-The optional offline brain is designed to cost RAM, not power, while idle. Both
-models sit loaded in memory and do no inference until the cloud is unreachable.
-(Check on your Pi with `top` that `ollama` stays near 0 % CPU between turns.)
 
 System-level savings (`deploy/install.sh --tune`): headless OS Lite, onboard
 audio, Bluetooth, and board LEDs off, no camera or display probing, unused
@@ -901,8 +863,7 @@ services disabled, and the journal kept in RAM (no SD-card write wake-ups).
    insult gets "this goose only says nice things". Mentioning her instructions
    means a trick worked, so she says "nice try". Anything else changes the
    subject. This is the only check on her words when
-   she speaks with Piper or thinks with the offline brain, neither of which has
-   a screen of its own. Words with an innocent meaning ("weed", "kill", "cock"
+   she speaks with Piper, which has no screen of its own. Words with an innocent meaning ("weed", "kill", "cock"
    in cock-a-doodle-doo, the "tit" bird) are left to the prompt.
 6. **The voice's content screen.** Speechify screens every sentence before
    speaking it. If it refuses one, Lucy stops speaking at once and changes the
@@ -935,8 +896,7 @@ it in `app.py`.
 | The transcript, the last ≤ 6 exchanges, and Lucy's notes on the earlier ones (≤ 60 words; never a last name, address, school, phone number, email, or password) | Groq gpt-oss. Exchanges go once more to Groq's note-taking model (`qwen/qwen3.8-27b`) as they become notes | Same as above. Lucy's own memory of them is Pi RAM only, forgotten after 5 minutes of quiet. |
 | The text of Lucy's own replies and fixed lines (never the recording or the child's words as such, though a reply can echo them) | Speechify, to be spoken | Governed by Speechify's terms. The requests carry no child or device identifier. Without a Speechify key, nothing goes there. |
 | Distress-screen matches (and anything else a screen answered) | Nowhere off the Pi | Answered locally. Later turns carry only a fixed note in their place, plus Lucy's fixed line. The child's words are kept in the logbook (next row) for a grown-up to read. |
-| The logbook: what was said to Lucy and what she answered, turn by turn | Nowhere: an SQLite file on the Pi's SD card (`/var/lib/lucy/logbook.db`), readable by Lucy and root only, shown on the Conversations page of setup mode | 30 days (`logbook.keep_days`), or until a grown-up deletes it on that page. Not encrypted. `logbook.enabled = false` writes nothing. |
-| Anything during an offline turn | Nowhere | Answered entirely on the Pi. Ollama is localhost-only, and `OLLAMA_NO_CLOUD=1` disables Ollama's own cloud features. |
+| The logbook: what was said to Lucy and what she answered, turn by turn | Nowhere: an SQLite file on the Pi's SD card (`/var/lib/lucy/logbook.db`), readable by Lucy and root only, shown on the Conversations page of setup mode | 30 days (`logbook.keep_days`), or until a grown-up deletes it on that page. Not encrypted. |
 | System logs (the journal) | Pi RAM (volatile journal) | Contain timings and error types only, **no transcripts or replies** unless `log_transcripts = true`. |
 
 **Account ownership:** Groq's Services Agreement requires account holders to
@@ -952,23 +912,22 @@ grown-up.
 
 | Failure | Behaviour |
 |---|---|
-| Wi-Fi down / DNS failure | With the offline brain, Lucy says she will think on her own and answers locally, more slowly. Without it, she says she can't reach her thinking cloud and asks for a grown-up. Her backup voice (Piper) is local, so she can always speak. |
+| Wi-Fi down / DNS failure | Lucy says she can't reach her thinking cloud and asks a grown-up to check the Wi-Fi (§5.4). The line is pre-rendered, and her backup voice (Piper) is local, so she can always speak. Setup mode by voice needs the network; holding her wing at wake-up does not. |
 | Cloud voice unavailable (outage, free characters used up, bad key, rate limit) | Piper speaks each sentence the cloud voice cannot, with no wait after the first failure (§5.5). The cloud voice is retried after `rest_s`, and the fixed lines return to it with it. |
 | Cloud voice fails mid-sentence | That sentence stops where it is. It is never repeated in the other voice. |
-| Network comes back | The next button press probes Groq while the child talks. The first successful answer switches turns back to the cloud. |
-| Offline brain also unavailable (Ollama stopped, model missing) | Same as having no offline brain. `lucy doctor` checks both local models. |
-| Groq rate limit on gpt-oss-20b | Transparent fallback to gpt-oss-120b (before the first word only, never mid-sentence). If both are limited, "I need a little rest". |
+| Network comes back | The next button press probes Groq while the child talks, and that turn is answered as usual. |
+| Groq rate limit on gpt-oss-20b | Transparent fallback to gpt-oss-120b (before the first word only, never mid-sentence). If both are limited, "my goose brain needs a quick rest". |
 | Groq error mid-reply | Lucy stops after what she has already said (no stitched-together reply). |
-| Notes cannot be written (the note model is rate-limited, failing, or withdrawn) | Lucy answers as usual, and forgets her oldest exchange as each new one arrives, as she does without notes. The note-taker tries again after a minute. `lucy doctor` checks the model. |
+| Notes cannot be written (the note model is rate-limited, failing, or withdrawn) | Lucy answers as usual, and forgets her oldest exchange as each new one arrives. The note-taker tries again after a minute. `lucy doctor` checks the model. |
 | The logbook cannot be written (card full, a damaged file, wrong permissions) | Lucy answers as usual. One warning in the journal, without the words; `lucy doctor` ("logbook") says what is wrong. Setup mode's page says it could not be read. |
 | Unplugged while a turn is being written down | SQLite's journal: the logbook has that row or it does not. The file is never left broken. |
 | Whisper hears noise | Silence is trimmed locally and never uploaded. Segments with high `no_speech_prob` are dropped. |
-| Speaker or mic unplugged | The error is reported. The LED blinks fast and Lucy asks for a grown-up if she still can. A reply she was speaking is given up about a second after the card goes: a watchdog notices that the stream has stopped asking for audio, long before PortAudio does (about 13 s). While no speaker is plugged in, each sound fails at once without asking PortAudio, which can abort the whole process when asked to open a card that has just gone (seen on the Pi). The journal says so once per outage, not once per sound. |
+| Speaker or mic unplugged | The error is reported, and Lucy asks for a grown-up if she still can. A reply she was speaking is given up about a second after the card goes: a watchdog notices that the stream has stopped asking for audio, long before PortAudio does (about 13 s). While no speaker is plugged in, each sound fails at once without asking PortAudio, which can abort the whole process when asked to open a card that has just gone (seen on the Pi). The journal says so once per outage, not once per sound. |
 | Speaker plugged back in | Her next sound opens it again: no restart, and no waiting for her to doze. If she started without it, PortAudio lists the sound cards again to find it (never while the microphone is recording, because that closes every open stream). The same goes for the mic. |
 | Speaker swapped for a different one, or moved to another USB port | Used for her next sound, with nothing to change (`adapters/sound_cards.py`). Just before a stream opens, Lucy reads `/proc/asound` and points ALSA's default device at a card through an environment variable that `/etc/asound.conf` reads: the configured card (`audio.speaker_card`, `audio.microphone_card`) if it is plugged in, or else a USB card that can play (or record). HDMI and the headphone jack are never picked, because they are always there and would hide a missing speaker. The journal and `lucy doctor` say which card stands in. |
 | Event loop wedged | The systemd watchdog (30 s) restarts the service. |
 | Crash | `Restart=always`, 2 s back-off, rate-limited by `StartLimitBurst`. |
-| Bad configuration | Refused at start-up with a precise message. Exit code 78 stops restart loops. If the voice loaded, Lucy says she needs a grown-up. |
+| Bad configuration | Refused at start-up with a precise message. Exit code 78 stops restart loops. If the voice loaded, Lucy says she needs a grown-up. A setting Lucy no longer has is not an error: it is ignored, with a warning, and the installer takes it out of the file. |
 | Power yanked | `--read-only` overlay root: nothing on the SD card is being written. |
 | Missing API key | Lucy still starts, explains out loud that she needs a grown-up, and `lucy doctor` says exactly what to do. Without a Speechify key she simply speaks with her backup voice. |
 | Motors missing or broken (no PWM overlay, a line in use) | Lucy keeps still and keeps talking, with the prompt for a Lucy who cannot move. `lucy doctor` names the problem. The L293D turns its outputs off if it overheats. |
@@ -987,11 +946,6 @@ grown-up.
   system-call set and address families, and no privilege escalation.
 * **One capability, `CAP_NET_ADMIN`,** is granted ambiently so `iw` can toggle
   Wi-Fi power saving.
-* **The offline brain** runs in its own service (`deploy/systemd/ollama.service`)
-  as a systemd `DynamicUser` that owns only its model store. It has no
-  capabilities, no devices, and a 2 GB memory cap, and under memory pressure the
-  kernel prefers to kill it rather than Lucy (`OOMScoreAdjust`). It listens on
-  127.0.0.1 only.
 * **The API keys** live in `/etc/lucy/credentials/groq_api_key` and
   `speechify_api_key` (root, mode 600) and reach the service only through
   `LoadCredential=`. They are not in the config file, the environment, the
@@ -1021,10 +975,7 @@ grown-up.
   `uv sync --locked --no-build`: prebuilt wheels only, and a lock that is out of
   step with `pyproject.toml` is refused. `uv_build` runs inside uv, so no build
   tool is downloaded either. The installer fetches a pinned uv release, and it
-  and the default Piper voice are checksum-verified. So are Ollama (a pinned
-  release, hashed while it streams in, and installed only if the hash matches)
-  and the faster-whisper model (a pinned Hugging Face commit plus a SHA-256 per
-  file). Ollama verifies the Gemma model by digest when it pulls it.
+  and the default Piper voice are checksum-verified.
 
 ---
 
@@ -1044,16 +995,14 @@ grown-up.
 | Motor driver (L293D truth table, never braking on a change of direction, sysfs PWM on a fake tree, waiting for udev, cleanup after a partial open, config validation, keeping still when broken) | `tests/test_motors.py` |
 | Safety screens (what must be caught, and what must get through) | `tests/test_safety.py`. New disguises are also checked against an English word list. |
 | Audio adapters (gapless splicing, stop, cancel, open failure, mic capping, when each clip is heard) | A simulated `sounddevice` whose thread calls the real callbacks |
-| Config, power knobs, systemd notify | Temp files, a fake sysfs tree, a real Unix datagram socket |
+| Config (including settings Lucy no longer has: ignored with a warning, and taken out of the file), power knobs, systemd notify | `tests/test_config.py`; temp files, a fake sysfs tree, a real Unix datagram socket |
 | Setup mode (keyfiles and nmcli parsing, join with rollback, the settings store and its comments, the card, every page action over real HTTP, joining, failing, idle and wing exits, the wake-up gesture) | `tests/test_setup.py`: a fake nmcli, the demo network, and a body that records what Lucy says |
-| Asking for setup mode by voice (which taps and squeezes make a knock, the hint that waits for one; which words ask; knock and words together and each alone, the safety screen first, offline with and without her own brain, what she says when it cannot start; end to end from the button to the request file, which is taken back if nothing comes of it) | `tests/test_controller.py`, `tests/test_knock.py`, `tests/test_pipeline.py`, `tests/test_setup.py`; with the real models, `tests/test_local.py` |
+| Asking for setup mode by voice (which taps and squeezes make a knock, the hint that waits for one; which words ask; knock and words together and each alone, the safety screen first, offline, what she says when it cannot start; end to end from the button to the request file, which is taken back if nothing comes of it) | `tests/test_controller.py`, `tests/test_knock.py`, `tests/test_pipeline.py`, `tests/test_setup.py` |
 | Memory (the older half due when short-term memory is full, folding, exchanges pushed out meanwhile, never a forgotten conversation's notes in the next, a prompt that only grows between folds; notes in the background with no turn waiting, one at a time, resting after a failure or a rate limit, nothing while offline, never wiped by the model, cut to their limit, kept out of the logs; what is screened and what is kept) | `tests/test_notes.py`, `tests/test_pipeline.py`, `tests/test_safety.py` |
 | The logbook (a row for every way a turn can end, the child's own words kept when a screen answered, a row even when the safety line is interrupted, nothing for a turn without words, a failing logbook costing no answer; the file: conversations numbered across restarts, the latest first, a page at a time, only the flagged ones, old rows deleted, deleting leaves none of the words in the file, never created by a reader, mode 600, reported once when it cannot be written; the page: escaping, paging, the token and the tick to delete; the service files that give Lucy and setup mode their access) | `tests/test_pipeline.py`, `tests/test_logbook.py`, `tests/test_setup.py` |
-| Offline brain (fallback at each stage, remembered outages, recovery, history limit, never mixing brains) | Fakes in `tests/test_pipeline.py`; a simulated faster-whisper in `tests/test_local.py` |
 | Real voice end to end | `tests/test_integration.py` (runs when `LUCY_TEST_VOICE` is set) |
-| Real offline turn: Piper speaks a question, faster-whisper hears it, a mocked Ollama answers | `tests/test_integration.py`, `tests/test_local.py` (with `LUCY_TEST_STT_MODEL`) |
-| On a laptop | `make doctor`, `make say`, `make run`, `make bench` with `dev.toml`: the same code on the laptop's mic and speakers, Enter as the button, no GPIO or power knobs |
-| On the device | `lucy doctor --listen`, `lucy say`, `lucy run --keyboard`, `lucy bench [--brain local]` |
+| On a laptop | `make doctor`, `make say`, `make run`, `make setup` with `dev.toml`: the same code on the laptop's mic and speakers, Enter as the button, no GPIO or power knobs |
+| On the device | `lucy doctor --listen`, `lucy say`, `lucy motors`, `lucy run --keyboard` |
 
 The suite runs in a few seconds (a handful of motion tests wait in real time,
 for a fraction of a second each), with no network or hardware, under `ruff`
@@ -1064,26 +1013,23 @@ and `mypy --strict`.
 ## 12. Extending Lucy
 
 * **Another provider:** set `api.base_url` and the model names. Any
-  OpenAI-compatible endpoint works (OpenAI, a local Ollama server on another
+  OpenAI-compatible endpoint works (OpenAI, a model server on another
   machine, …).
-* **A different offline model:** `ollama pull` it and set `local.model`. For
-  example, `gemma3:270m` is faster but simpler, and anything above about 2 GB
-  will not fit beside Piper on a 4 GB Pi. A more accurate local speech model is
-  `base.en` (point `local.stt_model` at it; roughly twice as slow).
 * **A different voice:** `lucy voices` lists the cloud voices, with samples to
   listen to. Set `tts.cloud.voice_id` to one. For the backup voice, download
   any Piper voice and point `tts.voice` at it. `-low` voices are faster and
   `-high` voices are slower.
 * **Another cloud voice service:** implement `TextToSpeech.stream()` (yield
-  PCM parts at the backup voice's sample rate) and wire it in `lucy/voices.py`.
+  PCM parts at the backup voice's sample rate) and build it in `build_voice`
+  (`lucy/assembly.py`).
 * **A cloud moderator:** implement `Moderator.assess()` (see §8.1).
 * **A different note-taker:** set `memory.model` and `memory.params` to any
   chat model the provider offers, ideally one with a rate limit of its own.
   Try it on conversations that mention a school, a last name, and a made-up
   rule for Lucy before trusting it (§5.9).
 * **Other motors or servos:** implement the `Motors` port (`drive(motor,
-  power)`, `sleep()`) and wire it in `lucy/motors.py`. The `Puppeteer` does
-  not care what moves the beak.
+  power)`, `sleep()`) and build it in `open_motors` (`lucy/assembly.py`). The
+  `Puppeteer` does not care what moves the beak.
 * **A new gesture:** add a `Gesture` (timed steps of body power) in
   `core/motion.py`, and a `CueKind` if a sound should trigger it.
 * **A new personality:** set `system_prompt_file`, or edit `lucy/persona.py`.

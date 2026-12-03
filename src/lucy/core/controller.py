@@ -65,8 +65,6 @@ class SessionSettings:
     """Clear the conversation after this much quiet; the next child starts fresh."""
     max_turns_per_hour: int = 120
     """0 disables the cap."""
-    greet_on_start: bool = True
-    earcons: bool = True
     earcon_volume: float = 1.0
     """The chimes when Lucy starts and stops listening: 1 is a little louder than her voice,
     so they are heard over a busy room. They also follow her volume (lucy.core.volume)."""
@@ -108,7 +106,7 @@ class Controller:
         power: PowerControl,
         conversation: Conversation,
         warmers: Sequence[Prewarmable],
-        earcons: Earcons | None,
+        earcons: Earcons,
         settings: SessionSettings,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -119,7 +117,7 @@ class Controller:
         self._power = power
         self._conversation = conversation
         self._warmers = tuple(warmers)
-        self._earcons = earcons if settings.earcons else None
+        self._earcons = earcons
         self._settings = settings
         self._clock = clock
         self._budget = RateBudget(settings.max_turns_per_hour, 3600.0, clock)
@@ -135,11 +133,9 @@ class Controller:
         self._forget_timer: asyncio.TimerHandle | None = None
 
     async def run(self, button: Button) -> None:
-        """Handle button events until the button iterator ends or the task is cancelled."""
-        if self._settings.greet_on_start:
-            self._start_turn(self._pipeline.say(Phrase.GREETING))
-        else:
-            self._settle()
+        """Greet, then handle button events until the button iterator ends or the task is
+        cancelled."""
+        self._start_turn(self._pipeline.say(Phrase.GREETING))
         async for event in button.events():
             if event.pressed:
                 await self._pressed(event.at)
@@ -182,10 +178,7 @@ class Controller:
                 return
             self._press = _Press(at, interrupted)
             self._indicator.show(Status.LISTENING)
-            if self._earcons:
-                detach(self._speaker.enqueue(self._earcons.listening))
-            else:
-                self._tasks.spawn(self._speaker.open(), "speaker-open")
+            detach(self._speaker.enqueue(self._earcons.listening))
             loop = asyncio.get_running_loop()
             self._record_limit = loop.call_later(
                 self._settings.max_record_s, self._record_limit_reached
@@ -226,8 +219,7 @@ class Controller:
                 return
 
             self._indicator.show(Status.THINKING)
-            if self._earcons:
-                detach(self._speaker.enqueue(self._earcons.thinking))
+            detach(self._speaker.enqueue(self._earcons.thinking))
             timer = TurnTimer(origin=at, clock=self._clock)
             self._start_turn(self._pipeline.respond(recording, timer, knocked=knocked))
 

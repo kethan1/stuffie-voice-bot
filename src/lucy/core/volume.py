@@ -28,8 +28,6 @@ class VolumeRequest(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class VolumeSettings:
-    commands: bool = True
-    """Children can ask Lucy to talk louder or quieter."""
     step_db: float = 3.0
     """How much louder or quieter each request makes her."""
     max_db: float = 9.0
@@ -132,10 +130,6 @@ class Volume:
     @property
     def db(self) -> float:
         return self._db
-
-    def request(self, text: str) -> VolumeRequest | None:
-        """The loudness change a child asked for, if they did and children may."""
-        return volume_request(text) if self._settings.commands else None
 
     def change(self, request: VolumeRequest) -> Phrase:
         """Make Lucy louder or quieter, and pick what she says about it."""

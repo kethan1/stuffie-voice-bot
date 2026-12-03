@@ -3,8 +3,7 @@ Description=Lucy the Goose voice companion
 Documentation=file:///opt/lucy/src/README.md file:///opt/lucy/src/docs/OPERATIONS.md
 # No wait for network-online: if Wi-Fi is down, Lucy says so out loud instead of staying silent.
 Wants=network.target
-# Ordered after the optional offline brain (no hard dependency: Lucy runs without it).
-After=sound.target network.target ollama.service
+After=sound.target network.target
 StartLimitIntervalSec=120
 StartLimitBurst=5
 
@@ -47,7 +46,7 @@ TimeoutStopSec=15
 # Responsiveness: Lucy wins CPU contention against background housekeeping.
 Nice=-5
 OOMScoreAdjust=-500
-# Headroom for the optional on-device speech model (faster-whisper tiny.en, ~150 MB).
+# Headroom for the on-device voice (Piper on onnxruntime) and the audio buffers.
 MemoryHigh=1G
 MemoryMax=1500M
 

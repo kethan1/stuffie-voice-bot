@@ -29,7 +29,7 @@ class ButtonEvent:
 
 
 class Status(Enum):
-    """What Lucy is doing, as shown on the status LED."""
+    """What Lucy is doing (her motors show it: lucy.core.motion)."""
 
     IDLE = "idle"
     LISTENING = "listening"
@@ -114,4 +114,3 @@ class TurnRecord:
     """The names of the patterns that matched."""
     drafted: str = ""
     """What the model had written when a screen stopped it (never said in full)."""
-    brain: str = ""

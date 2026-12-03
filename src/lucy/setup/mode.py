@@ -387,7 +387,6 @@ class SetupMode:
                 await self._body.try_voice(
                     volume=changes["tts.volume"],
                     goose_voice=changes["tts.goose_voice"],
-                    honks=changes["tts.honks"],
                     honk_volume=changes["tts.honk_volume"],
                 )
             except (LucyError, OSError) as error:
@@ -477,7 +476,6 @@ class SetupMode:
             page=min(max(1, page), count),
             pages=count,
             flagged=flagged,
-            recording=settings.enabled,
             keep_days=settings.keep_days,
         )
         status = HTTPStatus.BAD_REQUEST if error else HTTPStatus.OK
