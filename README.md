@@ -2,7 +2,7 @@
 
 Lucy is a talking plush goose for 4th and 5th graders, built on a Raspberry
 Pi 4B. Squeeze her wing, ask a question, and let go. She answers out loud in
-one to three short, witty sentences, usually starting within about a second.
+a sentence or two, short and cheeky, usually starting within about a second.
 
 ```
  squeeze wing ─► record (16 kHz) ─► Groq Whisper ─► on-device safety screen

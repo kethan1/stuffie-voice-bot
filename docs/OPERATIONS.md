@@ -255,14 +255,14 @@ All settings are in `/etc/lucy/config.toml` (documented inline).
 | Louder or softer chimes | `session.earcon_volume` (1 is a little louder than her voice) |
 | Children may not change her volume as much | A smaller range with `volume.max_db` and `volume.min_db` |
 | Louder or softer as usual | `volume.speaker_db`: the speaker's own volume (dB, as `alsamixer` shows) at her usual loudness. Lucy sets it each time she opens her speaker, so changes made in `alsamixer` do not last. "Louder" raises it up to `volume.speaker_max_db`; volume commands do not amplify audio in software. A card without a mixer cannot change volume this way |
-| Longer or shorter answers | A `system_prompt_file` with a different length rule (the built-in prompt asks for at most 40 words) |
+| Longer or shorter answers | A `system_prompt_file` with a different length rule (the built-in prompt asks for about 12 words and at most 25) |
 | Faster first word from the on-device voice | `turn.first_clause_min_words = 4` (the first sentence may be split at a comma, which sounds less natural); a `-low` Piper voice |
 | Longer battery life | Shorter `session.awake_s`; `power.standby_governor = "powersave"` |
 | Slower, clearer speech for little ones | `tts.length_scale = 1.15` (on-device voice); pick a calmer cloud voice with `lucy voices` |
 | Fewer "I didn't hear that" | Lower `turn.speech_threshold_dbfs` (e.g. `-55`), or raise mic gain in `alsamixer` |
 | Answers that are less creative and more steady | `llm.params.temperature = 0.5` |
 | A conversation remembered for longer after it goes quiet | `session.forget_after_s` (300: she forgets everything five minutes after the last answer) |
-| More of a conversation word for word | `llm.history_exchanges = 10` (each exchange adds 40 to 80 tokens to every request; the older half still becomes notes when it is full) |
+| More of a conversation word for word | `llm.history_exchanges = 10` (each exchange adds 30 to 50 tokens to every request; the older half still becomes notes when it is full) |
 | Longer or shorter notes on the earlier parts | `memory.max_words` (60) |
 | Conversations kept for longer, or not as long | `logbook.keep_days` (30; 0 keeps them until you delete them), or **Conversations** in setup mode |
 | A beak that opens wider, or snaps less | `motors.motion.beak_max_power` (up or down). If small syllables don't move it, raise `beak_min_power` until `lucy motors` just moves it |

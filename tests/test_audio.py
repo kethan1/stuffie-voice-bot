@@ -140,4 +140,5 @@ class TestPersona:
             True,
             True,
             True,
+            True,
         ]

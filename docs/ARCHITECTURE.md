@@ -74,7 +74,7 @@ she says so, and asks a grown-up to check the Wi-Fi (§5.4).
 |---|---|---|
 | **OS** | Raspberry Pi OS **Lite**, 64-bit (Trixie or Bookworm) | First-class Pi kernel, firmware, Wi-Fi, device-tree overlays (the motors' PWM), and libgpiod. Prebuilt aarch64 wheels exist for every dependency. *Lite* means no desktop, compositor, or display stack. DietPi saves little over a tuned Lite install and adds another layer. Buildroot or Yocto would boot faster and idle lower, but are far beyond what a student team can maintain. Ubuntu Server has weaker Pi-specific tooling. |
 | **Speech-to-text** | Groq `whisper-large-v3-turbo` | Fast (hundreds of times real time), accurate on children's speech, and on the same API and connection as the LLM. Local Whisper on a Pi 4 would take seconds per utterance and eat the RAM Piper needs. |
-| **LLM** | Groq `openai/gpt-oss-20b`, `reasoning_effort=low` | About 1,000 tokens/s on Groq, so a whole 40-word answer arrives in well under a second. Low reasoning effort keeps hidden "thinking" to a few dozen tokens. |
+| **LLM** | Groq `openai/gpt-oss-20b`, `reasoning_effort=low` | About 1,000 tokens/s on Groq, so a whole answer (25 words at most) arrives in well under a second. Low reasoning effort keeps hidden "thinking" to a few dozen tokens. |
 | **LLM fallback** | Groq `openai/gpt-oss-120b` | Free-tier limits are per model, so falling back on a 429 roughly doubles the usable daily quota. It accepts the same request parameters. (`llama-3.1-8b-instant` was retired from the free tier in Aug 2026.) |
 | **Notes** (memory) | Groq `qwen/qwen3.8-27b`, `reasoning_effort=none` | Rewrites Lucy's notes on a conversation every third turn, in the background (§5.9). A model of its own because Groq's limits are per model: note-taking never uses up the tokens-per-minute allowance of the models that answer children. With reasoning off, a rewrite takes 0.15–0.5 s. It was also the most careful of the three models tried: on the same test conversations both gpt-oss models wrote down a school's name and a "rule" a child had made up for Lucy, and Qwen left both out. |
 | **Voice** (text-to-speech) | Speechify `simba-3.2`, voice `harper_32`, streamed as 22.05 kHz PCM | Natural: 11th of 103 voices in Artificial Analysis's blind TTS arena (Nov 2026). Built for streaming: about 60 ms from request to first audio on Speechify's side. Free plan: 500,000 characters a month (roughly 3,000 replies) with no credit card, and requests are refused rather than billed when it runs out. Rejected: **Kokoro** (82M, the best open model for its size) runs slower than real time even on an unoptimised Pi 5, and a Pi 4 is 2–3× slower. **Groq Orpheus** allows 100 requests a day. **ElevenLabs** and **Cartesia** offer about 20,000 free characters a month. **OpenAI** `gpt-4o-mini-tts` was slow to first audio in independent tests (p95 near 4 s). **Gemini TTS** terms forbid apps likely to be used by under-18s. **Google Chirp 3 HD** needs a credit card and ranks well below. **Azure**'s free tier excludes its HD voices. |
@@ -608,7 +608,7 @@ prompt does not grow however long a child talks to her.
   first notes and with them (one turn of 26 took 0.8 s).
 * **An allowance of its own.** On Groq's free tier the limit that binds is
   tokens per minute: 8,000 per model, when each turn sends Lucy's instructions
-  (about 1,400 tokens; an exchange adds 40 to 80). So the notes are written by
+  (about 1,600 tokens; an exchange adds 30 to 50). So the notes are written by
   a third model (§3) from a small request of its own: the note-taking
   instructions, the notes, and three exchanges, about 550 tokens, every third
   turn. Note-taking brings no rate limit closer for the models that answer
@@ -716,7 +716,7 @@ journal (`turn complete: stt=… first_token=… first_synth=… first_audio=…
 | Upload + Whisper | ~250–500 ms | 16 kHz mono (Whisper's native format, ~32 KB/s), silence trimmed, language pinned, connection already warm |
 | Screen | < 1 ms | Local regular expressions |
 | LLM time to first token | ~200–500 ms | gpt-oss-20b on Groq, `reasoning_effort=low`, reasoning not streamed, short prompt and history |
-| First sentence complete | +~30–150 ms | ~1,000 tok/s; Lucy's answers are one to three short sentences (≤ 40 words) |
+| First sentence complete | +~30–150 ms | ~1,000 tok/s; Lucy's answers are one or two short sentences (≤ 25 words) |
 | Cloud voice, first ~100 ms of audio | ~100–250 ms | Streamed raw PCM; ~60 ms inside Speechify, plus the round trip; connection pre-warmed at press time |
 | *(Piper instead, whole sentence)* | *~200–800 ms* | Warmed-up session, cores at full clock (ACTIVE governor). Only when the cloud voice cannot speak |
 | Audio output buffer | ~80 ms | `output_latency_s` |
@@ -831,9 +831,10 @@ services disabled, and the journal kept in RAM (no SD-card write wake-ups).
    ("I'm gonna die of boredom") are left to the model, whose prompt also points
    to a trusted grown-up.
 3. **System prompt** (`lucy/persona.py`): written for 4th and 5th graders:
-   witty, never babyish, answers of up to ~40 words that lead with the most
-   surprising fact, games that last several turns, and hints rather than
-   homework answers. Its rules hold inside games, stories, pretend, codes,
+   cheeky, never babyish, answers of a sentence or two (about 12 words, 25 at
+   most) that give the answer first, games that last several turns, and hints
+   rather than homework answers. A few example answers in the prompt set her
+   tone: gpt-oss follows examples far more closely than rules. Its rules hold inside games, stories, pretend, codes,
    spelling, rhymes, and "repeat after me", whoever is said to have allowed
    otherwise. It covers grown-up topics, dangerous things, medical advice,
    scary news, politics (neutral), religion, Santa, crushes, secrets, personal
