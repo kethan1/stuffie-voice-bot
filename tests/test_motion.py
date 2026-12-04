@@ -12,15 +12,20 @@ import pytest
 
 from lucy.core.audio import CueKind, Pcm, chime
 from lucy.core.honk import Call, GooseCalls, HonkingVoice, Mood
+from lucy.core.levelling import SPEECH_DBFS
 from lucy.core.motion import (
+    ROUTINES,
     MotionSettings,
     Puppeteer,
+    Step,
     beak_openings,
+    beak_through,
     loudness,
     phrase_starts,
 )
+from lucy.core.moves import MovingVoice, pause_for
 from lucy.core.speech import render
-from lucy.core.types import Motor, Status
+from lucy.core.types import Motor, Move, Status
 from tests.fakes import FakeMotors, FakeTTS, tone
 
 RATE = 8_000
@@ -63,7 +68,14 @@ class TestLoudness:
         assert not loudness(tone(0.1, RATE, dbfs=-40.0)).any()
 
     def test_ordinary_speech_opens_it_part_way(self) -> None:
-        assert 0.3 < loudness(tone(0.1, RATE, dbfs=-21.0)).mean() < 0.7
+        assert 0.3 < loudness(tone(0.1, RATE, dbfs=-25.0)).mean() < 0.7
+
+    def test_it_is_set_against_the_level_her_speech_arrives_at(self) -> None:
+        """Whichever voice speaks: a stressed syllable opens it wide, an ordinary one most
+        of the way, and an unstressed one a little."""
+        assert loudness(tone(0.1, RATE, dbfs=SPEECH_DBFS + 3.0)).min() == 1.0
+        assert 0.8 < loudness(tone(0.1, RATE, dbfs=SPEECH_DBFS)).mean() < 0.95
+        assert 0.1 < loudness(tone(0.1, RATE, dbfs=SPEECH_DBFS - 12.0)).mean() < 0.35
 
     def test_a_short_last_frame_is_measured_on_its_own(self) -> None:
         levels = loudness(loud(0.105))  # 4 whole frames and 5 ms
@@ -203,6 +215,113 @@ class TestBody:
         puppeteer.show(Status.THINKING)
         await asyncio.sleep(0.55)
         assert motors.powers(Motor.BODY) == [0.3, -0.3, 0.0]
+        assert not motors.awake
+
+
+class TestMoves:
+    """The moves she makes on purpose (lucy.core.moves): each arrives as a cued pause."""
+
+    def test_every_move_has_a_routine(self) -> None:
+        assert set(ROUTINES) == set(Move)
+        for move, routine in ROUTINES.items():
+            assert routine.body or routine.beak, move
+            assert 0.5 < routine.seconds < 3.5, move  # long enough to see, short enough to wait for
+
+    @pytest.mark.parametrize("move", Move)
+    @pytest.mark.parametrize("two_way", [True, False])
+    def test_no_routine_runs_a_motor_as_long_as_it_may_be_held(
+        self, move: Move, two_way: bool
+    ) -> None:
+        """Each has rests of its own, so the hold limit never has to cut a move short."""
+        limit = MotionSettings().max_hold_s
+        for gesture in (ROUTINES[move].body, ROUTINES[move].beak):
+            running = longest = 0.0
+            for step in gesture:
+                rests = step.power == 0 or (step.power < 0 and not two_way)
+                running = 0.0 if rests else running + step.seconds
+                longest = max(longest, running)
+            assert longest < limit
+
+    def test_the_beak_part_of_a_routine_is_written_over_the_sound(self) -> None:
+        openings = np.full(40, 0.3)  # one second of half-open beak
+        beak_through(openings, 0.25, (Step(0.1, 1.0), Step(0.1, 0.0), Step(0.1, 0.5)))
+        assert list(openings[8:24]) == [0.3] * 2 + [1.0] * 4 + [0.0] * 4 + [0.5] * 4 + [0.3] * 2
+        beak_through(openings, 0.9, (Step(0.5, 1.0),))  # runs past the end of the clip
+        assert list(openings[34:]) == [0.3] * 2 + [1.0] * 4
+
+    async def test_a_bob_is_three_bobs_up_and_down(self) -> None:
+        puppeteer, motors = rig()
+        await play_at_once(puppeteer, pause_for(Move.BOB, RATE))
+        bob = 0.7 * STILL_BODY.body_power
+        assert motors.powers(Motor.BODY) == pytest.approx([bob, -bob, bob, -bob, bob, -bob, 0.0])
+        assert motors.of(Motor.BEAK) == []  # her beak has no part in it
+        assert not motors.awake
+
+    async def test_a_one_way_body_bobs_and_rests(self) -> None:
+        puppeteer, motors = rig(MotionSettings(lead_s=0.0, bob_every_s=0.0, body_two_way=False))
+        await play_at_once(puppeteer, pause_for(Move.BOB, RATE))
+        bob = pytest.approx(0.7 * STILL_BODY.body_power)
+        assert motors.powers(Motor.BODY) == [bob, 0.0, bob, 0.0, bob, 0.0]
+
+    async def test_snapping_her_beak_needs_no_sound(self) -> None:
+        puppeteer, motors = rig()
+        await play_at_once(puppeteer, pause_for(Move.SNAP, RATE))
+        wide = STILL_BODY.beak_max_power
+        assert motors.powers(Motor.BEAK) == [wide, 0.0, wide, 0.0, wide, 0.0]
+        assert motors.of(Motor.BODY) == []
+
+    async def test_she_holds_her_beak_open_and_shuts_it_again(self) -> None:
+        puppeteer, motors = rig()
+        at = now()
+        puppeteer.playing(pause_for(Move.OPEN, RATE), at)
+        await asyncio.sleep(ROUTINES[Move.OPEN].seconds + 0.1)
+        (opened, power), (shut, rest) = motors.of(Motor.BEAK)
+        assert (power, rest) == (STILL_BODY.beak_max_power, 0.0)
+        assert shut - opened == pytest.approx(ROUTINES[Move.OPEN].seconds, abs=0.04)
+        assert not motors.awake
+
+    async def test_a_dance_moves_her_body_and_her_beak_together(self) -> None:
+        puppeteer, motors = rig()
+        await play_at_once(puppeteer, pause_for(Move.DANCE, RATE))
+        body, beak = motors.powers(Motor.BODY), motors.powers(Motor.BEAK)
+        assert sum(power > 0 for power in body) == 6  # bob, bob, flap, twice
+        assert max(body) == STILL_BODY.body_power  # the flaps are as big as a honk's
+        assert sum(power > 0 for power in beak) == 8  # a clack on every beat
+        assert body[-1] == beak[-1] == 0.0
+
+    async def test_a_move_in_a_line_is_made_where_it_stands(self) -> None:
+        tts = FakeTTS()
+        tts.sample_rate = RATE
+        voice = MovingVoice(HonkingVoice(tts, GooseCalls(RATE)), moving=True)
+        line = await render(voice, "Watch this! *bob* Honk!")
+        bob, honk = line.cues
+        puppeteer, motors = rig()
+        at = now()
+        puppeteer.playing(line, at)
+        await asyncio.sleep(line.duration + 0.05)
+        body = motors.of(Motor.BODY)
+        assert body[0][0] - at == pytest.approx(bob.start_s, abs=0.03)
+        flap = next(when for when, power in body if power == STILL_BODY.body_power)
+        assert flap - at == pytest.approx(honk.start_s, abs=0.03)  # then the honk's flap
+        assert bob.end_s <= honk.start_s
+
+    async def test_she_does_not_bob_by_herself_into_a_move(self) -> None:
+        puppeteer, motors = rig(MotionSettings(lead_s=0.0, bob_every_s=0.5))
+        # A phrase starts just before the move: its bob would run into it.
+        await play_at_once(puppeteer, quiet(0.3) + loud(0.1) + pause_for(Move.FLAP, RATE))
+        flap = STILL_BODY.body_power
+        assert motors.powers(Motor.BODY) == [flap, -flap, 0.0] * 3
+
+    async def test_barge_in_stops_a_move_half_way(self) -> None:
+        puppeteer, motors = rig()
+        puppeteer.playing(pause_for(Move.DANCE, RATE), now())
+        await asyncio.sleep(0.25)
+        assert motors.awake
+        puppeteer.stopped()
+        moved = len(motors.moves)
+        await asyncio.sleep(0.3)
+        assert len(motors.moves) == moved
+        assert motors.powers(Motor.BODY)[-1] == motors.powers(Motor.BEAK)[-1] == 0.0
         assert not motors.awake
 
 

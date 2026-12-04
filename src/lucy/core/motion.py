@@ -15,6 +15,9 @@ decides what they do:
 * **She bobs as she talks.** When she starts a phrase after a pause, her body
   bobs, at most every ``bob_every_s``, alternating ways (if it can) like a sway.
 * **She ponders.** When a child lets go of her wing, she tilts while she thinks.
+* **She moves when asked.** A move she makes on purpose (:mod:`lucy.core.moves`)
+  arrives as a pause in her speech, cued as that move. For as long as it lasts
+  her body and beak do its :class:`Routine`, and nothing else.
 * **She keeps still while listening.** Nothing moves while the microphone is
   open, so no motor noise gets into what she hears.
 * **Chimes are not her voice,** so her beak stays shut through the earcons.
@@ -36,15 +39,16 @@ import heapq
 import itertools
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
 
 from lucy.core.audio import CueKind, Pcm
+from lucy.core.levelling import SPEECH_DBFS
 from lucy.core.ports import Motors
-from lucy.core.types import Motor, Status
+from lucy.core.types import Motor, Move, Status
 
 log = logging.getLogger(__name__)
 
@@ -52,8 +56,10 @@ Levels = npt.NDArray[np.float64]
 
 FRAME_S = 0.025
 """How often the beak can change: 40 times a second, quicker than a motor can follow."""
-_QUIET_DBFS = -30.0  # a frame this quiet (the gap between words) leaves the beak shut
-_LOUD_DBFS = -12.0  # a frame this loud (a stressed syllable) opens it wide
+# Lucy's speech arrives at one level, whichever voice it is (lucy.core.levelling), so the
+# beak can be set against it:
+_QUIET_DBFS = SPEECH_DBFS - 16.0  # a frame this quiet (the gap between words) leaves it shut
+_LOUD_DBFS = SPEECH_DBFS + 2.0  # a frame this loud (a stressed syllable) opens it wide
 _POSITIONS = 10  # openings are rounded to tenths: finer steps are invisible, and cost writes
 _CLOSING_PER_FRAME = 0.34  # the beak takes about three frames (75 ms) to shut fully
 _PAUSE_S = 0.25  # this much quiet before a sound makes it the start of a phrase
@@ -83,7 +89,11 @@ class MotionSettings:
 
 @dataclass(frozen=True, slots=True)
 class Step:
-    """Part of a body gesture: run for ``seconds`` at ``power`` (a fraction of ``body_power``)."""
+    """Part of a gesture: ``seconds`` at ``power``.
+
+    For her body, ``power`` is a fraction of ``body_power``, and below zero runs it
+    backward. For her beak (in a :class:`Routine`), it is how far open it is, from 0 to 1.
+    """
 
     seconds: float
     power: float
@@ -100,6 +110,57 @@ BOB: Gesture = (Step(0.16, 0.7),)
 def flap(seconds: float) -> Gesture:
     """A flap that lasts as long as the honk it goes with: out, back, and still again."""
     return (Step(0.55 * seconds, 1.0), Step(0.35 * seconds, -1.0))
+
+
+@dataclass(frozen=True, slots=True)
+class Routine:
+    """What Lucy's motors do for a move she makes on purpose: her body and her beak, each
+    with its own gesture, from the same moment."""
+
+    body: Gesture = ()
+    beak: Gesture = ()
+
+    @property
+    def seconds(self) -> float:
+        """How long the move takes."""
+        return max(_seconds(self.body), _seconds(self.beak))
+
+
+def _seconds(gesture: Sequence[Step]) -> float:
+    return sum(step.seconds for step in gesture)
+
+
+def _repeated(times: int, *steps: Step) -> Gesture:
+    return steps * times
+
+
+# She dances at about 165 beats a minute: two bobs and a big flap, twice, with a clack of her
+# beak on every beat.
+_BOB_BEAT = (Step(0.16, 0.7), Step(0.14, -0.7), Step(0.06, 0.0))
+_FLAP_BEATS = (Step(0.28, 1.0), Step(0.26, -1.0), Step(0.18, 0.0))
+_CLACK_BEAT = (Step(0.12, 1.0), Step(0.24, 0.0))
+
+ROUTINES: Mapping[Move, Routine] = {
+    Move.BOB: Routine(body=_repeated(3, Step(0.16, 0.7), Step(0.14, -0.7))),
+    Move.NOD: Routine(body=_repeated(2, Step(0.24, 0.5), Step(0.24, -0.5))),
+    Move.FLAP: Routine(body=_repeated(3, Step(0.2, 1.0), Step(0.13, -1.0), Step(0.05, 0.0))),
+    Move.WIGGLE: Routine(body=_repeated(5, Step(0.1, 0.8), Step(0.1, -0.8))),
+    Move.DANCE: Routine(
+        body=_repeated(2, *_BOB_BEAT, *_BOB_BEAT, *_FLAP_BEATS),
+        beak=_repeated(8, *_CLACK_BEAT),
+    ),
+    Move.SNAP: Routine(beak=_repeated(3, Step(0.12, 1.0), Step(0.14, 0.0))),
+    Move.OPEN: Routine(beak=(Step(1.0, 1.0),)),
+}
+"""Each move she can make on purpose. They are made to be told apart with one body motor: a
+bob is quick and small, a nod slow and gentle, a flap big, a wiggle fast, and a dance is a
+rhythm of them with her beak keeping time. A body that only runs one way rests through the
+backward steps, which leaves the same rhythm. A step that is still (power 0) also lets a
+motor rest, so the longest routine never runs one for ``max_hold_s`` on end.
+
+How far each one carries her depends on what her body motor is linked to: after changing
+the mechanism, play them (``lucy say "*bob* *flap* *dance*"``) and adjust the steps here.
+"""
 
 
 # -- Measuring the sound ----------------------------------------------------------------------
@@ -142,6 +203,19 @@ def beak_openings(levels: Levels, start: float = 0.0) -> Levels:
         openings[index] = opening
     rounded: Levels = np.round(openings * _POSITIONS) / _POSITIONS
     return rounded
+
+
+def beak_through(openings: Levels, start_s: float, gesture: Gesture) -> None:
+    """Write a routine's beak ``gesture`` over ``openings`` (one per frame), from ``start_s``
+    into the clip: for that long her beak makes the move, whatever the sound is doing.
+
+    Steps that would run past the end of the clip are cut off there.
+    """
+    at = start_s
+    for step in gesture:
+        first, last = round(at / FRAME_S), round((at + step.seconds) / FRAME_S)
+        openings[first:last] = round(min(max(step.power, 0.0), 1.0) * _POSITIONS) / _POSITIONS
+        at += step.seconds
 
 
 def phrase_starts(levels: Levels, quiet_before_s: float) -> tuple[list[float], float]:
@@ -219,6 +293,13 @@ class Puppeteer:
         openings = beak_openings(levels, self._beak_end if contiguous else 0.0)
         starts, quiet_end = phrase_starts(levels, self._quiet_end + max(0.0, gap))
         begin = at - settings.lead_s
+        moves = [
+            (cue.start_s, ROUTINES[cue.move])
+            for cue in audio.cues
+            if cue.kind is CueKind.MOVE and cue.move is not None
+        ]
+        for start_s, routine in moves:
+            beak_through(openings, start_s, routine.beak)
 
         last = self._beak_end if contiguous else math.nan  # nan: always set the first frame
         for index, opening in enumerate(openings):
@@ -226,24 +307,26 @@ class Puppeteer:
                 self._push(begin + index * FRAME_S, Motor.BEAK, self._beak_power(opening))
                 last = opening
 
-        honks = [
+        # What her body does on purpose: a flap for each honk, and the moves she was asked for.
+        shows = [
             (begin + cue.start_s, flap(cue.duration_s))
             for cue in audio.cues
             if cue.kind is CueKind.HONK
         ]
-        planned: list[tuple[float, Gesture | None]] = [*honks]  # None: a bob, if there is room
+        shows += [(begin + start_s, routine.body) for start_s, routine in moves if routine.body]
+        planned: list[tuple[float, Gesture | None]] = [*shows]  # None: a bob, if there is room
         if settings.bob_every_s > 0:
             planned += [(begin + offset, None) for offset in starts]
         # In time order, so a bob between two honks is judged against the body as it is then.
         for when, gesture in sorted(planned, key=lambda move: move[0]):
             if gesture is not None:
-                self._perform(gesture, when, take_over=True)  # a honk always flaps
+                self._perform(gesture, when, take_over=True)  # these are always made
                 continue
             if when - self._last_bob < settings.bob_every_s:
                 continue
             bob = (Step(BOB[0].seconds, BOB[0].power * self._bob_way),)
-            if any(_overlap(when, bob, start, honk) for start, honk in honks):
-                continue  # a honk is coming: the flap is enough
+            if any(_overlap(when, bob, start, show) for start, show in shows):
+                continue  # a honk or a move is coming: that is enough
             if self._perform(bob, when, take_over=False):
                 self._last_bob = when
                 if settings.body_two_way:
@@ -376,9 +459,7 @@ def _now() -> float:
 
 
 def _overlap(when: float, gesture: Sequence[Step], start: float, other: Sequence[Step]) -> bool:
-    end = when + sum(step.seconds for step in gesture)
-    other_end = start + sum(step.seconds for step in other)
-    return when < other_end and start < end
+    return when < start + _seconds(other) and start < when + _seconds(gesture)
 
 
 async def exercise(

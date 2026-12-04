@@ -139,9 +139,10 @@ class CloudVoiceSettings:
     api_key_credential: str = "speechify_api_key"
     api_key_env: str = "SPEECHIFY_API_KEY"
     model: str = "simba-3.2"
-    voice_id: str = "harper_32"
-    """See the choices with `lucy voices`."""
+    voice_id: str = "carly"
+    """See the choices with `lucy voices`, and hear one with `lucy say --voice`."""
     volume: float = 1.0
+    """1.0 is Lucy's usual loudness, whichever voice this is (lucy.core.levelling)."""
     timeout_s: float = 2.0
     """The first audio must arrive this soon (and no later part may stall this long), or the
     on-device voice says the sentence instead."""
@@ -156,11 +157,12 @@ class TtsSettings:
     threads: int = 3
     length_scale: float = 1.0
     """Above 1.0 speaks more slowly, which can help the youngest children."""
-    volume: float = 0.9
+    volume: float = 1.0
+    """1.0 is Lucy's usual loudness: the same as the cloud voice's (lucy.core.levelling)."""
     speaker_id: int | None = None
-    goose_voice: float = 0.7
-    """How much like a goose her speech sounds, from 0 (her plain voice) to 1: a higher,
-    smaller, honky voice with a rasp (lucy.core.goose_voice)."""
+    goose_voice: float = 0.4
+    """How much like a goose her speech sounds, from 0 (her plain voice) to 1: a honky,
+    raspy, higher and smaller voice (lucy.core.goose_voice)."""
     honk_volume: float = 1.0
     """1.0 is about as loud as Lucy's voice."""
     cloud: CloudVoiceSettings = field(default_factory=CloudVoiceSettings)

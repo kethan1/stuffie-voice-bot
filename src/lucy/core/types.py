@@ -47,6 +47,25 @@ class Motor(StrEnum):
     """Wiggles or flaps Lucy's body, one way or both."""
 
 
+class Move(StrEnum):
+    """A move Lucy makes on purpose, when a child asks for it (:mod:`lucy.core.moves`).
+
+    The value is how the move is written among her words: ``*bob*``. What her motors do
+    for each one is in :data:`lucy.core.motion.ROUTINES`.
+    """
+
+    BOB = "bob"
+    """Bob up and down."""
+    NOD = "nod"
+    FLAP = "flap"
+    WIGGLE = "wiggle"
+    DANCE = "dance"
+    SNAP = "snap"
+    """Snap her beak a few times."""
+    OPEN = "open"
+    """Open her beak wide, and hold it."""
+
+
 class PowerMode(Enum):
     """System power profile.
 

@@ -56,7 +56,7 @@ async def run(config: Config, *, keyboard: bool = False) -> int:
         puppeteer = await start_motion(config, stack)  # her prompt says whether she can move
         indicator: Indicator = puppeteer or LogIndicator()
         system_prompt = read_system_prompt(config, LUCY.prompt(moving=puppeteer is not None))
-        voice = await open_voice(config, stack)
+        voice = await open_voice(config, stack, moving=puppeteer is not None)
         tts = voice.tts
         cloud = build_cloud(config)
         stack.push_async_callback(cloud.aclose)

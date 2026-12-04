@@ -3,18 +3,20 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import httpx
-import numpy as np
 import pytest
 
 from lucy.adapters.openai_api import ApiClient
 from lucy.adapters.piper_tts import slowed_length_scale
 from lucy.adapters.speechify_tts import SpeechifySpeech
-from lucy.assembly import build_voice
+from lucy.assembly import Voice, build_voice
+from lucy.cli import _parser, _trying
 from lucy.config import Config, ConfigError, load_config
-from lucy.core.audio import Pcm
+from lucy.core.audio import CueKind, Pcm
 from lucy.core.errors import ContentRefused, RateLimited, ServiceError, ServiceUnreachable
 from lucy.core.goose_voice import GooseVoice
 from lucy.core.honk import HonkingVoice
+from lucy.core.levelling import LevelledVoice
+from lucy.core.moves import MovingVoice
 from lucy.core.speech import FallbackVoice, render
 from tests.fakes import RATE, FakeTTS
 
@@ -92,12 +94,6 @@ class TestSpeechify:
             '<speak><prosody rate="-15%">Is 3 &lt; 5? Yes &amp; no.</prosody></speak>'
         )
         assert bodies[1]["input"] == "Is 3 < 5? Yes & no."  # at her usual pace: plain text
-
-    async def test_volume(self) -> None:
-        loud = Pcm.from_float(np.full(40, 0.5), PCM_RATE).data
-        tts = speechify(lambda _: httpx.Response(200, content=loud), volume=0.5)
-        (part,) = await parts_of(tts)
-        assert abs(int(part.samples()[0]) - 8192) <= 1
 
     async def test_content_refusal_is_recognised(self) -> None:
         body = {"error": {"code": "content_policy_violation", "message": "refused (violence)"}}
@@ -291,6 +287,13 @@ def piper_at(rate: int = 22_050) -> FakeTTS:
     return piper
 
 
+def honking(voice: Voice) -> HonkingVoice:
+    """Her voice inside the part that makes her moves, which is always outermost."""
+    assert isinstance(voice.tts, MovingVoice)
+    assert isinstance(voice.tts._tts, HonkingVoice)
+    return voice.tts._tts
+
+
 class TestBuildVoice:
     @pytest.fixture(autouse=True)
     def no_keys(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -307,18 +310,30 @@ class TestBuildVoice:
     async def test_without_a_key_the_on_device_voice_speaks(self, tmp_path: Path) -> None:
         on_device = piper_at()
         voice = build_voice(self.config(tmp_path), on_device)  # type: ignore[arg-type]
-        assert isinstance(voice.tts, HonkingVoice)
-        assert voice.tts._tts is on_device
+        levelled = honking(voice)._tts
+        assert isinstance(levelled, LevelledVoice)  # at her usual loudness
+        assert levelled._tts is on_device
         assert voice.warmers == ()
 
     async def test_honks_whichever_voice_speaks(self) -> None:
         voice = build_voice(load_config(None), piper_at())  # type: ignore[arg-type]
-        assert isinstance(voice.tts, HonkingVoice)
+        assert honking(voice)
 
     async def test_speaks_with_her_goose_voice_inside_the_honks(self) -> None:
         voice = build_voice(load_config(None), piper_at())  # type: ignore[arg-type]
-        assert isinstance(voice.tts, HonkingVoice)
-        assert isinstance(voice.tts._tts, GooseVoice)  # honks are goose calls already
+        assert isinstance(honking(voice)._tts, GooseVoice)  # honks are goose calls already
+
+    @pytest.mark.parametrize("moving", [True, False])
+    async def test_makes_her_moves_only_if_she_has_motors(self, moving: bool) -> None:
+        on_device = piper_at()
+        voice = build_voice(load_config(None), on_device, moving=moving)  # type: ignore[arg-type]
+        parts = [part async for part in voice.tts.stream("*bob*")]
+        assert [cue.kind for part in parts for cue in part.cues] == [CueKind.MOVE] * moving
+        assert on_device.texts == []  # a move is never said
+
+    async def test_keeps_still_unless_told_she_has_motors(self) -> None:
+        voice = build_voice(load_config(None), piper_at())  # type: ignore[arg-type]
+        assert [part async for part in voice.tts.stream("*bob*")] == []
 
     async def test_with_a_key_the_cloud_voice_speaks_first(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -326,9 +341,13 @@ class TestBuildVoice:
         monkeypatch.setenv("SPEECHIFY_API_KEY", "sk-test")
         voice = build_voice(self.config(tmp_path), piper_at())  # type: ignore[arg-type]
         try:
-            assert isinstance(voice.tts, HonkingVoice)
-            assert isinstance(voice.tts._tts, FallbackVoice)
+            fallback = honking(voice)._tts
+            assert isinstance(fallback, FallbackVoice)
             assert voice.cloud is not None
+            # Each voice is brought to her usual loudness by itself, so the two match.
+            assert isinstance(fallback._primary, LevelledVoice)
+            assert fallback._primary._tts is voice.cloud
+            assert isinstance(fallback._backup, LevelledVoice)
             assert voice.cloud.sample_rate == 22_050  # the speaker plays either voice
             assert voice.warmers == (voice.api,)
         finally:
@@ -340,14 +359,16 @@ class TestBuildVoice:
     ) -> None:
         monkeypatch.setenv("SPEECHIFY_API_KEY", "sk-test")
         path = tmp_path / "c.toml"
-        path.write_text("[tts]\ngoose_voice = 0.7\n")
-        voice = build_voice(load_config(path), piper_at())  # type: ignore[arg-type]
-        try:
-            assert voice.cloud is not None
-            assert voice.cloud._paced("Hi.") == '<speak><prosody rate="-15%">Hi.</prosody></speak>'
-        finally:
-            assert voice.api is not None
-            await voice.api.aclose()
+        for toml, rate in (("", "-7%"), ("[tts]\ngoose_voice = 0.7\n", "-12%")):  # as she ships
+            path.write_text(toml)
+            voice = build_voice(load_config(path), piper_at())  # type: ignore[arg-type]
+            try:
+                assert voice.cloud is not None
+                paced = f'<speak><prosody rate="{rate}">Hi.</prosody></speak>'
+                assert voice.cloud._paced("Hi.") == paced
+            finally:
+                assert voice.api is not None
+                await voice.api.aclose()
 
     async def test_the_on_device_voice_alone_when_asked(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -355,8 +376,9 @@ class TestBuildVoice:
         monkeypatch.setenv("SPEECHIFY_API_KEY", "sk-test")  # as `lucy say --on-device` does
         on_device = piper_at()
         voice = build_voice(self.config(tmp_path), on_device, cloud=False)  # type: ignore[arg-type]
-        assert isinstance(voice.tts, HonkingVoice)
-        assert voice.tts._tts is on_device
+        levelled = honking(voice)._tts
+        assert isinstance(levelled, LevelledVoice)
+        assert levelled._tts is on_device
         assert voice.api is None
 
     def test_cloud_settings_are_validated(self, tmp_path: Path) -> None:
@@ -367,3 +389,29 @@ class TestBuildVoice:
         path.write_text("[tts.cloud]\nvoice = 'harper_32'\n")
         with pytest.raises(ConfigError, match="unknown setting"):
             load_config(path)
+
+
+class TestTryingAVoice:
+    """``lucy say --voice ID --goose 0.4``: hearing a voice before it is saved."""
+
+    def test_the_command_line_takes_a_voice_and_a_goose_voice(self) -> None:
+        args = _parser().parse_args(["say", "--voice", "emily", "--goose", "0.4", "Honk!"])
+        assert (args.voice, args.goose, args.text) == ("emily", 0.4, "Honk!")
+        plain = _parser().parse_args(["say", "Honk!"])
+        assert (plain.voice, plain.goose) == (None, None)
+
+    def test_changes_only_what_was_asked_and_saves_nothing(self) -> None:
+        config = load_config(None)
+        assert _trying(config, voice_id=None, goose_voice=None) == config
+        trying = _trying(config, voice_id="emily", goose_voice=0.4)
+        assert (trying.tts.cloud.voice_id, trying.tts.goose_voice) == ("emily", 0.4)
+        assert trying.tts.cloud.model == config.tts.cloud.model
+        assert config.tts.cloud.voice_id == "carly"  # her own voice is as it was
+
+    def test_zero_is_her_plain_voice_not_no_answer(self) -> None:
+        assert _trying(load_config(None), voice_id=None, goose_voice=0.0).tts.goose_voice == 0.0
+
+    @pytest.mark.parametrize("goose_voice", [-0.1, 1.5])
+    def test_a_goose_voice_out_of_range_is_refused(self, goose_voice: float) -> None:
+        with pytest.raises(ConfigError, match="between 0"):
+            _trying(load_config(None), voice_id=None, goose_voice=goose_voice)

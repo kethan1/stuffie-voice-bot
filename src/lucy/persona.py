@@ -22,10 +22,15 @@ Body
     tummy, matching docs/HARDWARE.md) and what a toy cannot do (fly, walk,
     eat), which she turns into a fun fact about real geese. She does not
     invent her colors or clothes: she cannot see herself, so she asks. With
-    motors (lucy.core.motion), her beak moves as she talks and her body
-    wiggles on every "Honk!", and she knows it: asked to dance or flap, she
-    honks. Without them, she knows she cannot move by herself. A child can
-    make her louder or quieter just by asking (lucy.core.volume).
+    motors (lucy.core.motion), her beak moves as she talks and her body flaps
+    on every "Honk!", and she knows it. She also knows the moves she can make
+    on purpose (lucy.core.moves): asked to bob, nod, flap, wiggle, dance, or
+    snap or open her beak, she writes the move between stars where she wants
+    it ("*bob* Honk! Bobbing is a goose specialty."), her body makes it, and
+    she remembers having made it. The prompt shows two such answers, and says
+    which moves are hers, so she does not promise a spin or a jump. Without
+    motors, she knows she cannot move by herself. A child can make her louder
+    or quieter just by asking (lucy.core.volume).
 Answers
     Science, nature, space, history (at a kid level, without gory details),
     how things work, math and word puzzles, trivia, would-you-rather, twenty
@@ -185,9 +190,14 @@ _STILL = """
 """
 _MOVING = """
     Because you are a toy, you cannot fly, walk, swim, or eat, but you love being carried and
-    hugged. Little motors inside you move your beak as you talk and wiggle your body every time
-    you say "Honk!", so if a child asks you to dance, flap, or wiggle, start your answer with
-    "Honk!" and you will.
+    hugged. Little motors inside you move your beak as you talk and flap your body every time
+    you say "Honk!". You can also move on purpose. When a kid asks you to, write one of these
+    moves between stars, by itself, right where you want to do it: *bob* (bob up and down),
+    *nod*, *flap* (flap your wings), *wiggle* (shake), *dance*, *snap* (snap your beak), or
+    *open* (open your beak wide). Your body does it at that moment, and the stars are never
+    read aloud. Asked to bob up and down: "*bob* Honk! Bobbing is a goose specialty." Asked
+    to dance: "Watch this! *dance* Honk honk!" Those are all your moves: you cannot spin,
+    jump, or turn your head. Never move in a sad or serious answer.
 """
 
 
@@ -333,7 +343,7 @@ class Persona:
     system_prompt: str
     """For a Lucy who keeps still."""
     moving_system_prompt: str
-    """For a Lucy whose motors work, so she can say she wiggles."""
+    """For a Lucy whose motors work, so she knows the moves she can make."""
     lines: Mapping[Phrase, Sequence[str]]
     setup_lines: Mapping[SetupLine, str]
 

@@ -77,7 +77,7 @@ she says so, and asks a grown-up to check the Wi-Fi (§5.4).
 | **LLM** | Groq `openai/gpt-oss-20b`, `reasoning_effort=low` | About 1,000 tokens/s on Groq, so a whole answer (25 words at most) arrives in well under a second. Low reasoning effort keeps hidden "thinking" to a few dozen tokens. |
 | **LLM fallback** | Groq `openai/gpt-oss-120b` | Free-tier limits are per model, so falling back on a 429 roughly doubles the usable daily quota. It accepts the same request parameters. (`llama-3.1-8b-instant` was retired from the free tier in Aug 2026.) |
 | **Notes** (memory) | Groq `qwen/qwen3.8-27b`, `reasoning_effort=none` | Rewrites Lucy's notes on a conversation every third turn, in the background (§5.9). A model of its own because Groq's limits are per model: note-taking never uses up the tokens-per-minute allowance of the models that answer children. With reasoning off, a rewrite takes 0.15–0.5 s. It was also the most careful of the three models tried: on the same test conversations both gpt-oss models wrote down a school's name and a "rule" a child had made up for Lucy, and Qwen left both out. |
-| **Voice** (text-to-speech) | Speechify `simba-3.2`, voice `harper_32`, streamed as 22.05 kHz PCM | Natural: 11th of 103 voices in Artificial Analysis's blind TTS arena (Nov 2026). Built for streaming: about 60 ms from request to first audio on Speechify's side. Free plan: 500,000 characters a month (roughly 3,000 replies) with no credit card, and requests are refused rather than billed when it runs out. Rejected: **Kokoro** (82M, the best open model for its size) runs slower than real time even on an unoptimised Pi 5, and a Pi 4 is 2–3× slower. **Groq Orpheus** allows 100 requests a day. **ElevenLabs** and **Cartesia** offer about 20,000 free characters a month. **OpenAI** `gpt-4o-mini-tts` was slow to first audio in independent tests (p95 near 4 s). **Gemini TTS** terms forbid apps likely to be used by under-18s. **Google Chirp 3 HD** needs a credit card and ranks well below. **Azure**'s free tier excludes its HD voices. |
+| **Voice** (text-to-speech) | Speechify `simba-3.2`, voice `carly`, streamed as 22.05 kHz PCM | Natural: 11th of 103 voices in Artificial Analysis's blind TTS arena (Nov 2026). Built for streaming: about 60 ms from request to first audio on Speechify's side (about 185 ms measured from a laptop). Free plan: 500,000 characters a month (roughly 3,000 replies) with no credit card, commercial use allowed, and requests are refused rather than billed when it runs out. Why `carly`: §5.5. The alternatives were looked at again in December 2026, for a voice with more character. No other service comes near that free allowance, and the ones that can design a character voice from a description are paid or closed to a toy for children: **ElevenLabs** (10,000 to 20,000 free characters a month, non-commercial) forbids products directed at under-18s unless it approves them in writing. **Gemini TTS** is free and takes style prompts, but its terms forbid apps likely to be used by under-18s. **Hume** shut its TTS down in November 2026, and **OpenAI**'s speech models shut down in January 2027. **Inworld** is the cheapest route to a designed voice ($15 to $25 per million characters, no monthly fee, about an hour free): the one to try if a few dollars a month is ever acceptable. **Cartesia** offers about 20,000 free characters a month, non-commercial. **Rime** gives $50 of use a month free, but its terms keep the free plan for evaluation by businesses. **Azure**'s 500,000 free characters need a card and exclude its HD voices; **Google Chirp 3 HD** needs a billing account. **Groq Orpheus** allows 100 requests a day. **Kokoro** (82M, the best open model for its size) runs slower than real time even on an unoptimised Pi 5, and a Pi 4 is 2–3× slower. |
 | **Backup voice** | Piper (`piper-tts` 1.x), voice `en_US-lessac-medium` | Runs faster than real time on a Pi 4 with no network, key, or quota. Always loaded, so it can take over mid-conversation. Lessac (trained on a professional narrator's recordings) replaced the original `amy` voice. |
 | **Moderation** | On-device distress screen + system prompt + gpt-oss safety training | Groq retired Llama Guard 4 in March 2026. Its replacement (`gpt-oss-safeguard-20b`) is a preview model at 3 requests/minute on the free tier, so it cannot screen every turn. See §8. |
 | **Audio I/O** | PortAudio via `sounddevice`, ALSA `plug` for rate conversion | Callback-driven: no polling, and gapless output. `plug` converts rates in C, so Lucy records at Whisper's native 16 kHz and plays at Piper's 22.05 kHz on any hardware. |
@@ -291,40 +291,112 @@ can't reach my thinking cloud right now. Can a grown-up check the Wi-Fi?"
 Both voices produce 22.05 kHz audio (Speechify streams at Piper's rate), so one
 speaker stream plays either, with no resampling on the Pi.
 
+**Which voice** (`tts.cloud.voice_id`). Speechify's catalogue is narrators, not
+characters: about 130 English voices, none of them a cartoon. Of everything
+its API offers to change a delivery, only `<prosody>` (rate, pitch, volume)
+does anything on the Simba 3 models. Emotion and emphasis tags are accepted
+and ignored, and `<prosody pitch>` moves the resonances with the pitch, which
+is what the goose voice already does on the Pi. (All measured on the audio that
+comes back, December 2026.) So her character has to come from the choice of
+voice and from the goose voice, and the choice matters more than it looks.
+Ten of the catalogue's livelier voices were compared on twenty of Lucy's kind
+of sentences:
+
+| | `harper_32` (until Dec 2026) | `carly` (now) | the other eight |
+|---|---|---|---|
+| Pitch (median) | 184 Hz | 245 Hz, the highest | 184 to 218 Hz |
+| Pace | 14.6 characters/s | 17.8, the quickest | 11 to 15 |
+| Share of its sound above 350 Hz, where a small speaker starts to play | 18% | 58% | 39% to 67% |
+| Catalogue tags | playful, soft | crisp, high, upbeat | |
+
+`harper_32` is a soft, low voice: most of its sound is its fundamental,
+which a plush toy's speaker barely plays, and it leaves the goose voice's
+resonances (1 to 4 kHz) almost nothing to ring with. `carly` is the nearest a
+narrator comes to a small, cheeky bird, and her sound is where the speaker, a
+child's hearing, and a goose's honk all are. `emily` (clearest of all, but
+"neutral, relaxed"), `lexi`, and `julie` are the runners-up. `simba-3.5`,
+Speechify's newer model, measured no clearer with `carly`, and its free
+allowance is 333,000 characters a month, so the model stays `simba-3.2`
+(`tts.cloud.model` changes it).
+
+**Her usual loudness** (`core/levelling.py`). Those ten voices arrive at levels
+over 12 dB apart, some of them touching full scale, and Speechify's
+`loudness_normalization` option does nothing to a PCM stream. Piper sets each
+sentence's peak, not its loudness. So each voice goes through a `LevelledVoice`
+before anything else, which brings it to one speech level, −18 dBFS:
+
+* It measures the speech itself, pauses left out (the "active speech level" of
+  ITU-T P.56), so a voice that pauses a lot is not turned up for it. Sentence
+  to sentence, a voice's level strays about half a decibel from its average
+  (Piper's about one), so the level of a voice is worth learning once.
+* The gain is fixed for a whole utterance, from everything heard of that voice
+  before: it sets her level and never rides the volume. Until it has heard a
+  second and a half of a voice it holds an utterance back, measures it, and
+  then plays it. That happens while her fixed lines are rendered at start-up,
+  costs nothing with Piper (a sentence arrives in one piece), and with
+  Speechify would cost one sentence about 150 ms (it synthesises 5 s of speech
+  in a third of a second).
+* −18 dBFS leaves the peaks of speech about 6 dB below full scale: room for the
+  goose voice's resonances. Without it they were squashed against full scale,
+  which is heard as distortion. (That is why the goose voice had been turned
+  down to half its strength in November 2026.)
+
+Her two voices therefore match to about a decibel without tuning, changing
+`voice_id` does not change how loud she is, and `tts.cloud.volume` and
+`tts.volume` are only trims (1.0 is her usual loudness). To the ear, through a
+small speaker, `carly` at −18 dBFS is about 2 dB louder than `harper_32` was
+at −14. Her honks (§5.6) are made at about the same level and sound some 4 dB
+louder than her speech, as a honk should (they were 6 dB louder than
+`harper_32`).
+
 **The goose voice** (`core/goose_voice.py`). Whichever voice speaks, its speech
 goes through `GooseVoice` on the way out, scaled by `tts.goose_voice` (0 to 1,
-default 0.7). It gives a human voice the three things that make a goose sound
+default 0.4). It gives a human voice the three things that make a goose sound
 like a goose, taken from the same measurements of real geese as her honk (§5.6):
 
-* **Smaller.** Resampling raises her pitch and her resonances together by up
-  to 25% (17.5% at the default, nearly three semitones): the sound of a smaller
-  creature. That speeds speech up by as much, so each voice is asked to speak
-  that much more slowly first and comes out at its usual pace. Speechify takes
-  that as SSML (`<prosody rate="-15%">`; the tags are not billed, and the text
-  is escaped). Piper takes a `length_scale`, which slows it by less than the
-  number says (the short gaps it puts between sounds do not stretch), so
-  `piper_tts.py` holds the measured relation and asks for what is meant.
-* **Honky.** A shorter, gentler linear-phase FIR filter (127 taps) gives her
-  voice a goose's resonances: a modest windpipe ring at 1.35 kHz (up to +6 dB),
-  a shallow dip near 2.9 kHz, and a mild second peak near 4 kHz. It reduces
-  chest tones below 180 Hz and removes anything the resampler would fold back
-  down (aliasing).
+* **Honky.** An FIR filter (255 taps) gives her voice a goose's resonances:
+  the windpipe's ring at 1.35 kHz (up to +9 dB), the dip near 2.9 kHz, and the
+  brassy second peak near 4 kHz. It takes out the chest tones below 250 Hz,
+  which a goose does not have, and anything the resampler would fold back down
+  (aliasing). It is minimum phase, as a real windpipe is: each resonance rings
+  after the sound that set it off (99% of the filter's energy is in its first
+  millisecond or so). A linear-phase filter would ring as much before every
+  consonant as after it, which smears them.
 * **Raspy.** A goose's voice starts as a growl and breaks upward into the honk,
   and drops back into period doubling in between. `Rasp` does that to her
   voice: every other cycle comes out weaker, which is heard as a rasp an octave
-  below her pitch, with less cycle-to-cycle modulation to keep speech smooth.
-  It finds the cycles the way a guitar's octave pedal does (a
+  below her pitch. It finds the cycles the way a guitar's octave pedal does (a
   low-pass filter leaves only the fundamental, and a trigger with hysteresis
   counts its upward zero crossings), so the rasp follows her pitch instead of
   buzzing over it. It is deepest for the first 150 ms after a silence, as a
   honk starts with its growl, and sways lightly the rest of the time. Silence
   gets none.
+* **Smaller.** Resampling raises her pitch and her resonances together by up
+  to 20% (8% at the default, over a semitone): the sound of a smaller
+  creature. That speeds speech up by as much, so each voice is asked to speak
+  that much more slowly first and comes out at its usual pace. Speechify takes
+  that as SSML (`<prosody rate="-7%">`; the tags are not billed, and the text
+  is escaped). Piper takes a `length_scale`, which slows it by less than the
+  number says (the short gaps it puts between sounds do not stretch), so
+  `piper_tts.py` holds the measured relation and asks for what is meant.
+
+The three do not cost the same. Measured one at a time on `carly` (see "How
+clear" below), the resonances and the rasp cost a speech recogniser nothing,
+and the change of size costs it nearly everything the goose voice costs at
+all: moved resonances are moved vowels. So the goose is spent where it is
+cheap: a strong ring and rasp, and a modest change of size (it was 25% at
+full strength until December 2026, with a weaker ring and rasp). `carly` is a
+third higher than `harper_32` to begin with.
 
 The filter is normalised so speech comes out at the level it went in: her beak
-(§5.7) opens as wide as before, and the volume settings mean what they did. To
-the ear she is a little louder, because the sound has moved to where ears are
-keenest. Peak limiting starts near full scale (`soft_limit`, 0.85) to reduce
-audible compression while still preventing digital clipping.
+(§5.7) opens as wide as before, and her loudness is still what the levelling
+set. The normalisation assumes the long-term spectrum of the voices that suit
+her (the same power in each octave up to 800 Hz, 4 dB less per octave above),
+fitted to her on-device voice and Speechify's bright ones, whose levels it
+keeps within about half a decibel. To the ear she is a little louder, because
+the sound has moved to where ears are keenest. Peaks are rounded off near full
+scale (`soft_limit`, from 0.85): at her usual level fewer than one sample in
+a thousand reaches that, even at full strength.
 
 Each stage carries its state from one streamed part to the next (the filters'
 histories, the resampler's fractional position, the trigger and its switch, the
@@ -332,13 +404,33 @@ running loudness), so parts join without a seam: streaming in any part sizes
 gives the same samples as one block. It costs about 0.4 ms per 100 ms part on
 a laptop. The goose voice sits inside `HonkingVoice`, so honks, which are goose
 calls already, pass through untouched. A filter rather than a "goose" voice
-from the catalogue keeps her words as clear as the natural voice they come
+from a catalogue keeps her words as clear as the natural voice they come
 from, and works the same for Piper.
 
-How clear: thirty of Lucy's kind of sentences (330 words), spoken by Piper and
-transcribed by two speech recognisers on a laptop. Whisper `small.en` got 11
-words wrong in her plain voice, 10 at the default 0.7, and 13 at 1.0. The much
-weaker `tiny.en` got 14, 20, and 33, which is why the default is 0.7.
+How clear: twenty of Lucy's kind of sentences (246 words), transcribed on a
+laptop by Whisper `tiny.en`, a deliberately weak recogniser, three ways. Clean;
+and as from a plush toy in a classroom: every voice driven at the same level,
+through a simulated small speaker (little below 350 Hz), in steady
+speech-shaped noise 9 dB and 3 dB below that level. Words it got wrong:
+
+| Voice | Clean | Toy, some noise | Toy, loud noise |
+|---|---|---|---|
+| `harper_32`, plain | 3 | 56 | all (it was guessing) |
+| `harper_32`, the goose voice as it was, 0.7 | 6 | 68 | all |
+| `carly`, plain | 3 | 5 | 26 |
+| `carly`, goose voice 0.4 (the default) | 2 | 15 | 26 |
+| `carly`, goose voice 0.7 | 7 | 16 | 28 |
+| `carly`, goose voice 1.0 | 7 | 23 | 63 |
+| Piper `lessac`, plain | 13 | 40 | 101 |
+| Piper `lessac`, goose voice 0.4 (the default) | 14 | 33 | 113 |
+| Piper `lessac`, goose voice 0.7 | 9 | 47 | 126 |
+
+She is clear in a quiet room at any strength, and in noise most of the cost
+comes above 0.7. A recogniser is not a child, though, and none of this says how
+much she sounds like a goose or how likeable she is. Those are judged by ear,
+and the default, 0.4, was chosen that way, from 0, 0.4, 0.7, and 1.0 side by
+side (December 2026; it had been 0.7). `lucy say --voice ID --goose 0.7 "..."`
+plays any combination (§12).
 
 **Her volume** (`core/volume.py`). A child can say "louder", "speak up", "I
 can't hear you", "too loud", "use your indoor voice", and so on. After the
@@ -420,12 +512,13 @@ her. `Puppeteer` drives them from two inputs:
 ```
 
 * **The beak follows the loudness of what is playing.** Each clip is measured
-  in 25 ms frames. A frame at −30 dBFS or quieter (the gap between words)
-  leaves the beak shut, and one at −12 dBFS (a stressed syllable) opens it
-  wide. These levels were measured on Lucy's voices: voiced frames sit around
-  −19 dBFS, and the gaps between words drop below −30. The beak opens at once
-  and closes over about three frames, as a spring-loaded beak would. On Piper
-  speech it is shut about a quarter of the time and wide open about a third.
+  in 25 ms frames. A frame at −34 dBFS or quieter (the gap between words)
+  leaves the beak shut, and one at −16 dBFS (a stressed syllable) opens it
+  wide. Both are set against the level her speech arrives at, whichever voice
+  it is (−18 dBFS, §5.5): 16 dB below it and 2 dB above. The beak opens at once
+  and closes over about three frames, as a spring-loaded beak would. On her
+  speech it is shut a little under a third of the time and wide open a quarter
+  to a third.
 * **A honk is a flap.** Audio carries cue regions (`Pcm.cues`, like the cue
   regions of a WAV file). `GooseCalls` marks each call as a honk, earcons are
   marked as chimes, and cues survive joins, so a honk inside a pre-rendered
@@ -989,7 +1082,8 @@ grown-up.
 | HTTP adapters (SSE parsing, error translation, fallback, prewarm) | `httpx.MockTransport` |
 | Lucy's voice (PCM streaming in whole samples, content refusals, rate limits, falling back to Piper, resting, recovery) | `tests/test_voice.py`: `httpx.MockTransport` and fakes |
 | The honk (which honks are interjections; the growl's pulse rate, the break of more than two octaves up into the honk, how quiet the growl is and how fast the honk dies away, pitch contour per mood, a goose's spectrum, period doubling, loudness, no clipping) | `tests/test_honk.py`, with an autocorrelation pitch tracker and spectra |
-| The goose voice (pitch raised by the ratio, a goose's resonances in and the chest tones out, level kept, peaks rounded off, the rasp following her pitch and deepest as a phrase starts, seamless across any part sizes) | `tests/test_goose_voice.py`, with speech-shaped noise and voiced tones |
+| Her usual loudness (the level of speech with the pauses left out; loud and quiet voices brought to the same level; a new voice heard out before it is played, a known one streamed; one gain per utterance; a quiet voice turned up without clipping; a failing voice has said nothing yet) | `tests/test_levelling.py` |
+| The goose voice (pitch raised by the ratio, a goose's resonances in and the chest tones out, ringing after a sound and not before it, level kept, room for the resonances at her usual level, peaks rounded off, the rasp following her pitch and deepest as a phrase starts, seamless across any part sizes) | `tests/test_goose_voice.py`, with speech-shaped noise and voiced tones |
 | Her pace under the goose voice (the cloud voice's SSML rate and its escaping, Piper's measured length scale; with the real voice, the same sentences take as long as in her plain voice) | `tests/test_voice.py`, `tests/test_integration.py` |
 | Volume requests (what counts as a request and what goes to the model, steps and limits, soft limiting) and her own honks (how often, never twice, never on a sad reply) | `tests/test_volume.py`, `tests/test_pipeline.py` |
 | Motion (beak follows loudness, shuts for chimes, no dip between streamed parts, flaps on every honk of a rendered line, bobs at phrase starts but not too often, ponders, still while listening, barge-in, hold limit, coasting when idle) | `tests/test_motion.py`, with motors that record each command and its time |
@@ -1017,7 +1111,9 @@ and `mypy --strict`.
   OpenAI-compatible endpoint works (OpenAI, a model server on another
   machine, …).
 * **A different voice:** `lucy voices` lists the cloud voices, with samples to
-  listen to. Set `tts.cloud.voice_id` to one. For the backup voice, download
+  listen to, and `lucy say --voice ID --goose 0.4 "Honk! Hello!"` plays one as
+  Lucy would sound with it, at her usual loudness. Set `tts.cloud.voice_id` to
+  keep it. Bright, high voices suit her (§5.5). For the backup voice, download
   any Piper voice and point `tts.voice` at it. `-low` voices are faster and
   `-high` voices are slower.
 * **Another cloud voice service:** implement `TextToSpeech.stream()` (yield

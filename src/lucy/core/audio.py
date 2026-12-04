@@ -5,9 +5,10 @@ little-endian samples plus a sample rate. Keeping one canonical format means
 no adapter ever has to guess what it was handed.
 
 A clip can also carry :class:`Cue` regions, like the cue regions of a WAV file:
-labelled stretches that say what part of the sound is (a honk, a chime). They
-follow the audio through joins, so Lucy's motors (:mod:`lucy.core.motion`) know
-when she honks even inside a pre-rendered line.
+labelled stretches that say what part of the sound is (a honk, a chime, a pause
+for a move). They follow the audio through joins, so Lucy's motors
+(:mod:`lucy.core.motion`) know when she honks, and when to make a move she was
+asked for, even inside a pre-rendered line.
 """
 
 import io
@@ -21,6 +22,8 @@ from typing import Self
 import numpy as np
 import numpy.typing as npt
 
+from lucy.core.types import Move
+
 SAMPLE_WIDTH = 2  # bytes per int16 sample
 _INT16_FULL_SCALE = 32768.0
 SILENCE_DBFS = -120.0
@@ -31,6 +34,8 @@ class CueKind(StrEnum):
     """A goose call, which Lucy flaps through."""
     CHIME = "chime"
     """An earcon: a tone, not Lucy's voice, so her beak stays shut."""
+    MOVE = "move"
+    """A pause in which Lucy makes a move on purpose (:mod:`lucy.core.moves`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +45,8 @@ class Cue:
     kind: CueKind
     start_s: float
     duration_s: float
+    move: Move | None = None
+    """Which move, for a :attr:`CueKind.MOVE` cue."""
 
     @property
     def end_s(self) -> float:

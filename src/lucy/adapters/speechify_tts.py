@@ -33,8 +33,21 @@ Latency and power choices:
 
 Pace. Lucy's goose voice (:mod:`lucy.core.goose_voice`) raises the pitch of whatever it
 is given, which also speeds it up, so the voice has to speak that much more slowly first
-(``slower``). Speechify takes that as SSML (``<prosody rate="-15%">``), and does not count
+(``slower``). Speechify takes that as SSML (``<prosody rate="-7%">``), and does not count
 the tags as characters.
+
+Loudness. Speechify's voices differ by over 12 dB, and its ``loudness_normalization``
+option does nothing to a PCM stream (measured, December 2026), so the audio is passed on as
+it comes and :mod:`lucy.core.levelling` brings it to Lucy's usual loudness.
+
+Which voice. The catalogue is narrators, not characters, and of everything the API offers
+to change a delivery only ``<prosody>`` does anything on the Simba 3 models (emotion and
+emphasis tags are accepted and ignored). So her character comes from the choice of voice
+and from her goose voice. The default, ``carly``, is the highest and quickest of the
+catalogue's upbeat voices and one of the brightest: the nearest a narrator comes to a
+small, cheeky bird, and a voice whose sound is where a small toy speaker and a goose's honk
+both are (1 to 4 kHz). A soft, low voice is a poor base: most of its sound is below what
+the speaker can play.
 
 Only the text of Lucy's own replies is sent. The child's voice never is.
 """
@@ -48,7 +61,7 @@ from urllib.parse import urlencode
 from xml.sax.saxutils import escape
 
 from lucy.adapters.openai_api import ApiClient, JsonObject
-from lucy.core.audio import SAMPLE_WIDTH, Pcm, amplify
+from lucy.core.audio import SAMPLE_WIDTH, Pcm
 from lucy.core.errors import ConfigError, RateLimited
 
 log = logging.getLogger(__name__)
@@ -67,7 +80,6 @@ class SpeechifySpeech:
         model: str = "simba-3.2",
         sample_rate: int = 22_050,
         slower: float = 1.0,
-        volume: float = 1.0,
         timeout_s: float = 2.0,
         part_s: float = 0.1,
     ) -> None:
@@ -86,7 +98,6 @@ class SpeechifySpeech:
         self._sample_rate = sample_rate
         # Speaking ``slower`` times as slowly is a rate that much lower, as a whole percentage.
         self._rate = round((1 / slower - 1) * 100)
-        self._volume = volume
         self._timeout_s = timeout_s
         self._part_bytes = max(1, round(part_s * sample_rate)) * SAMPLE_WIDTH
 
@@ -136,7 +147,7 @@ class SpeechifySpeech:
         whole = len(pending) - len(pending) % SAMPLE_WIDTH
         audio = Pcm(bytes(pending[:whole]), self._sample_rate)
         del pending[:whole]
-        return amplify(audio, self._volume)
+        return audio
 
     async def voices(self, locale: str = "en") -> list[JsonObject]:
         """The catalogue voices this model can speak with, best first (for ``lucy voices``)."""

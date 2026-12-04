@@ -9,10 +9,12 @@ all build a part the same way:
   allowance of its own.
 * **Her voice** (:func:`open_voice`): Speechify in the cloud, with Piper on the Pi standing
   in whenever the cloud voice cannot speak (no network, no free characters left, a failing
-  service), and as her only voice when no Speechify key is set up. Either voice goes through
-  her goose voice (:mod:`lucy.core.goose_voice`), and an interjected "Honk!" becomes a
-  goose call (:mod:`lucy.core.honk`). The cloud voice streams at Piper's sample rate, so one
-  speaker stream plays either voice without resampling.
+  service), and as her only voice when no Speechify key is set up. Each voice is brought to
+  her usual loudness (:mod:`lucy.core.levelling`), either one goes through her goose voice
+  (:mod:`lucy.core.goose_voice`), an interjected "Honk!" becomes a goose call
+  (:mod:`lucy.core.honk`), and a move written among her words ("*bob*") becomes a pause in
+  which she makes it (:mod:`lucy.core.moves`). The cloud voice streams at Piper's sample
+  rate, so one speaker stream plays either voice without resampling.
 * **Her ears and mouth** (:func:`open_microphone`, :func:`open_speaker`).
 * **Her body** (:func:`start_motion`): the L293D motor driver and the Puppeteer that moves
   it in time with everything she says (:mod:`lucy.core.motion`). If the motors are not
@@ -40,7 +42,9 @@ from lucy.config import Config, device, read_api_key
 from lucy.core.errors import ConfigError
 from lucy.core.goose_voice import GooseVoice, pitch_ratio
 from lucy.core.honk import GooseCalls, HonkingVoice
+from lucy.core.levelling import LevelledVoice
 from lucy.core.motion import Puppeteer
+from lucy.core.moves import MovingVoice
 from lucy.core.ports import (
     Button,
     ChatModel,
@@ -140,24 +144,24 @@ class Voice:
         self.on_device.close()
 
 
-def load_on_device_voice(config: Config, *, volume: float | None = None) -> PiperSpeech:
+def load_on_device_voice(config: Config) -> PiperSpeech:
     """Load Piper (blocking: reads the model and builds the onnxruntime session).
 
     It speaks more slowly by as much as the goose voice will speed it up, so Lucy keeps her
-    usual pace. ``volume`` replaces ``tts.volume`` (setup mode tries loudnesses itself).
+    usual pace. Its loudness is set afterwards (:class:`~lucy.core.levelling.LevelledVoice`).
     """
     return PiperSpeech(
         config.tts.voice,
         threads=config.tts.threads,
         length_scale=config.tts.length_scale,
         slower=pitch_ratio(config.tts.goose_voice),
-        volume=config.tts.volume if volume is None else volume,
         speaker_id=config.tts.speaker_id,
     )
 
 
 def as_goose(tts: TextToSpeech, *, goose_voice: float, honk_volume: float) -> TextToSpeech:
-    """``tts`` through Lucy's goose voice, calling each interjected "Honk!" as a goose would."""
+    """``tts`` (at Lucy's usual loudness: :class:`~lucy.core.levelling.LevelledVoice`)
+    through her goose voice, calling each interjected "Honk!" as a goose would."""
     if goose_voice > 0:
         tts = GooseVoice(tts, goose_voice)
     return HonkingVoice(tts, GooseCalls(tts.sample_rate, volume=honk_volume))
@@ -184,14 +188,26 @@ def connect_cloud_voice(config: Config) -> ApiClient | None:
     )
 
 
-def build_voice(config: Config, on_device: PiperSpeech, *, cloud: bool = True) -> Voice:
-    """Lucy's voice around ``on_device``: the cloud voice in front, unless ``cloud`` is False
-    or it has no key."""
-    goose = {"goose_voice": config.tts.goose_voice, "honk_volume": config.tts.honk_volume}
+def build_voice(
+    config: Config, on_device: PiperSpeech, *, cloud: bool = True, moving: bool = False
+) -> Voice:
+    """Lucy's voice around ``on_device`` (loaded for ``tts.goose_voice``): the cloud voice in
+    front, unless ``cloud`` is False or it has no key.
+
+    ``moving``: whether she has motors, so a move among her words gets a pause to be made in.
+    """
+
+    def finished(tts: TextToSpeech) -> TextToSpeech:
+        goose = as_goose(
+            tts, goose_voice=config.tts.goose_voice, honk_volume=config.tts.honk_volume
+        )
+        return MovingVoice(goose, moving=moving)
+
     name = config.tts.voice.stem
+    backup = LevelledVoice(on_device, volume=config.tts.volume)
     api = connect_cloud_voice(config) if cloud else None
     if api is None:
-        return Voice(as_goose(on_device, **goose), on_device, name)
+        return Voice(finished(backup), on_device, name)
     settings = config.tts.cloud
     speechify = SpeechifySpeech(
         api,
@@ -199,23 +215,30 @@ def build_voice(config: Config, on_device: PiperSpeech, *, cloud: bool = True) -
         model=settings.model,
         sample_rate=on_device.sample_rate,
         slower=pitch_ratio(config.tts.goose_voice),  # as the on-device voice is
-        volume=settings.volume,
         timeout_s=settings.timeout_s,
     )
-    fallback = FallbackVoice(speechify, on_device, available=api.reachable, rest_s=settings.rest_s)
+    fallback = FallbackVoice(
+        LevelledVoice(speechify, volume=settings.volume),
+        backup,
+        available=api.reachable,
+        rest_s=settings.rest_s,
+    )
     name = f"Speechify {settings.voice_id}, backed by {name}"
-    return Voice(as_goose(fallback, **goose), on_device, name, speechify, api, fallback)
+    return Voice(finished(fallback), on_device, name, speechify, api, fallback)
 
 
-async def open_voice(config: Config, stack: AsyncExitStack, *, cloud: bool = True) -> Voice:
+async def open_voice(
+    config: Config, stack: AsyncExitStack, *, cloud: bool = True, moving: bool = False
+) -> Voice:
     """Load and warm up the on-device voice, then put the cloud voice (if set up) in front.
 
-    Closed with ``stack``.
+    ``moving``: whether she has motors to make moves with (:func:`start_motion`). Closed
+    with ``stack``.
     """
     on_device = await asyncio.to_thread(load_on_device_voice, config)
     stack.callback(on_device.close)
     await asyncio.to_thread(on_device.warm_up)
-    voice = build_voice(config, on_device, cloud=cloud)
+    voice = build_voice(config, on_device, cloud=cloud, moving=moving)
     if voice.api is not None:
         stack.push_async_callback(voice.api.aclose)
     return voice

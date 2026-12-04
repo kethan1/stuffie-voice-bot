@@ -4,24 +4,30 @@ Lucy speaks with a natural human voice (Speechify, or Piper on the Pi), because 
 have to understand every word. This filter gives that voice what makes a goose sound like a
 goose, taken from the same measurements of real geese as her honk (:mod:`lucy.core.honk`):
 
-* **Smaller.** A goose is a small animal with a high voice. The speech is resampled, which
-  raises its pitch and its resonances together: the sound of a smaller creature. That
-  speeds it up as well, so each voice is asked to speak that much more slowly in the first
-  place (:func:`pitch_ratio`) and comes out at its usual pace.
 * **Honky.** A goose's windpipe rings at about 1.35 kHz, the nasal note in every honk. A
   honk also has a dip near 3 kHz and a brassy second peak near 4 kHz. Her voice is given
-  the same three, and loses the chest tones below 300 Hz that a goose does not have.
+  the same three, and loses the chest tones below 250 Hz that a goose does not have.
 * **Raspy.** A goose's voice starts as a low growl and breaks upward into the honk, and
   drops back into period doubling in between: every other cycle of the voice comes out
   weaker, which is heard as a rasp an octave below the pitch. :class:`Rasp` does that to
   her voice, in step with its pitch, most strongly as she starts a phrase and lightly in
   between. It follows her pitch, so it sounds like her voice breaking, not like a buzz
   added on top.
+* **Smaller.** A goose is a small animal with a high voice. The speech is resampled, which
+  raises its pitch and its resonances together: the sound of a smaller creature. That
+  speeds it up as well, so each voice is asked to speak that much more slowly in the first
+  place (:func:`pitch_ratio`) and comes out at its usual pace.
 
 ``strength`` (``tts.goose_voice``) scales all three together: 0 leaves her voice untouched,
-and 1 is as much of a goose as she can be while staying easy to understand. Honks are not
-filtered, because they are goose calls already: this voice goes inside
-:class:`~lucy.core.honk.HonkingVoice`.
+and 1 is as much of a goose as she can be while staying easy to understand. They are not
+equally dear. To a speech recogniser, in noise, the resonances and the rasp cost almost
+nothing, and the change of size costs nearly all that the goose voice costs: moved
+resonances are moved vowels. So the first two are strong and the third is modest, and her
+natural voice is chosen to be high already (docs/ARCHITECTURE.md §5.5).
+
+It expects speech at Lucy's usual level (:mod:`lucy.core.levelling`), which leaves room
+above it for the resonances. Honks are not filtered, because they are goose calls already:
+this voice goes inside :class:`~lucy.core.honk.HonkingVoice`.
 
 Everything is done in numpy on each streamed part, with each stage's state carried into the
 next part. The parts therefore join without a seam, and the work is small: about 0.4 ms per
@@ -39,23 +45,26 @@ from lucy.core.ports import TextToSpeech
 
 Samples = npt.NDArray[np.float64]
 
-_PITCH_UP = 0.25  # at full strength: about four semitones higher
+_PITCH_UP = 0.2  # at full strength: about three semitones higher
 # The goose in the filter, at full strength: (Hz as she is heard, dB, width in octaves).
-# Keep the resonances gentle: strong narrow boosts made loud speech hit the limiter often.
 _BANDS = (
-    (1350.0, 6.0, 0.5),  # the windpipe's ring: honky
-    (2900.0, -2.0, 0.4),  # the dip above it
-    (4000.0, 3.0, 0.45),  # the brassy edge
+    (1350.0, 9.0, 0.4),  # the windpipe's ring: honky
+    (2900.0, -3.0, 0.3),  # the dip above it
+    (4000.0, 5.0, 0.35),  # the brassy edge
 )
-_LOW_CUT_HZ = 180.0
-_TAPS = 127  # shorter FIR: less ringing and 3 ms of delay at 22 kHz
+_LOW_CUT_HZ = 250.0
+_TAPS = 255  # FIR length: fine enough for these shapes (12 ms at 22 kHz, nearly all of it
+# in the first 3 ms: see _minimum_phase)
 
 # The rasp, at full strength: how much weaker every other cycle of her voice is.
-_RASP = 0.25  # all the time (it comes and goes: see _RASP_SWAY_HZ)
-_RASP_ONSET = 0.3  # more, as she starts a phrase
+_RASP = 0.35  # all the time (it comes and goes: see _RASP_SWAY_HZ)
+_RASP_ONSET = 0.45  # more, as she starts a phrase
 _RASP_SWAY_HZ = 0.8
 _ONSET_S = 0.15  # how long the start of a phrase lasts
-_PITCH_TOP_HZ = 330.0  # her pitch is below this (as she is heard); her overtones are above
+# Her pitch is mostly below this (as she is heard) and her overtones are above. A bright,
+# high voice goes over it on stressed syllables, where the rasp then loses count for a
+# moment, as a goose's does. (A higher corner was tried and tracked her pitch no better.)
+_PITCH_TOP_HZ = 330.0
 _QUIET = 10 ** (-50 / 20)  # nothing quieter than this is given a rasp
 
 
@@ -101,10 +110,14 @@ def design_filter(rate: int, strength: float) -> Samples:
     above what resampling up by :func:`pitch_ratio` would fold back down (aliasing).
 
     It runs before the resampler, so it is designed that much lower: the resonances land
-    where a goose's are once the pitch has gone up. Linear phase, and normalised so speech
-    comes out at the level it went in (:func:`_speech_power`). Her beak opens as wide as
-    before, then, and her volume settings mean what they did. To the ear she is a few
-    decibels louder, because the sound has moved to where ears are keenest, as a honk's is.
+    where a goose's are once the pitch has gone up. It is normalised so speech comes out at
+    the level it went in (:func:`_speech_power`): her beak opens as wide as before, then,
+    and her loudness is still what :mod:`lucy.core.levelling` set. To the ear she is a
+    little louder, because the sound has moved to where ears are keenest, as a honk's is.
+
+    Minimum phase (:func:`_minimum_phase`), as a real windpipe is: each resonance rings
+    after the sound that set it off. A linear-phase filter would ring as much before every
+    consonant as after it, which smears them.
     """
     n = 4096
     freqs = np.fft.rfftfreq(n, 1 / rate)
@@ -118,20 +131,36 @@ def design_filter(rate: int, strength: float) -> Samples:
     magnitude = 10 ** (goose_db / 20) * low_cut * anti_alias
     speech = _speech_power(freqs)
     magnitude *= np.sqrt(np.sum(speech) / np.sum(speech * magnitude**2))
-    impulse = np.roll(np.fft.irfft(magnitude, n), _TAPS // 2)[:_TAPS]
-    taps: Samples = impulse * np.hanning(_TAPS + 2)[1:-1]
+    taps: Samples = _minimum_phase(magnitude, n)[:_TAPS]
+    fade = _TAPS // 4  # what is left by then is tiny: fade it out instead of cutting it off
+    taps[-fade:] *= np.hanning(2 * fade + 1)[fade + 1 :]
     return taps
 
 
-def _speech_power(hz: Samples) -> Samples:
-    """How the power of speech is spread over frequency, on average (per Hz).
+def _minimum_phase(magnitude: Samples, n: int) -> Samples:
+    """The impulse response with this magnitude (at ``n // 2 + 1`` frequencies) that does
+    all its ringing afterwards, found with the cepstrum, as for her honk's resonances
+    (:class:`lucy.core.honk._Resonance`)."""
+    cepstrum = np.fft.irfft(np.log(np.maximum(magnitude, 1e-4)), n)
+    cepstrum[1 : n // 2] *= 2.0
+    cepstrum[n // 2 + 1 :] = 0.0
+    impulse: Samples = np.fft.irfft(np.exp(np.fft.rfft(cepstrum)), n)
+    return impulse
 
-    About the same power in each octave up to 400 Hz, and 6.5 dB less per octave above
-    that: the long-term average of speech (Byrne et al., 1994) made a little darker, to sit
-    between Lucy's two voices. There is nothing below the lowest voices.
+
+def _speech_power(hz: Samples) -> Samples:
+    """How the power of Lucy's speech is spread over frequency, on average (per Hz).
+
+    About the same power in each octave up to 800 Hz, and 4 dB less per octave above that,
+    with nothing below the lowest voices. That is brighter than the textbook average of
+    human speech, because the voices that suit her are: it was fitted to the long-term
+    spectra of her on-device voice and of Speechify's bright voices, and with it the
+    filter keeps each of their levels to within about half a decibel at any strength.
+    A dark, soft voice comes out a few decibels quieter: it has little for the goose's
+    resonances to ring with.
     """
     hz = np.maximum(hz, 1.0)
-    per_octave = np.where(hz < 400.0, 1.0, (400.0 / hz) ** (6.5 / 3.01))
+    per_octave = np.where(hz < 800.0, 1.0, (800.0 / hz) ** (4.0 / 3.01))
     power: Samples = per_octave / hz * (hz > 100.0)
     return power
 
@@ -152,7 +181,7 @@ class Goosifier:
         return soft_limit(self._rasp.process(self._resample(self._filter(samples))), knee=0.85)
 
     def finish(self) -> Samples:
-        """The end of the utterance, still inside the filter (half its length)."""
+        """The end of the utterance: the last of the filter's ringing."""
         return self.process(np.zeros(self._tail))
 
     def _resample(self, filtered: Samples) -> Samples:

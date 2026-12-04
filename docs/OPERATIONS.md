@@ -247,10 +247,10 @@ All settings are in `/etc/lucy/config.toml` (documented inline).
 
 | To get | Change |
 |---|---|
-| A different voice | `sudo lucy voices`, then `tts.cloud.voice_id` |
-| Both voices equally loud | `tts.cloud.volume` (cloud) or `tts.volume` (on-device) |
+| A different voice | `sudo lucy voices` lists them; `sudo lucy say --voice ID "Honk! Hello!"` plays one as Lucy; then `tts.cloud.voice_id`. Bright, high voices suit her (`carly`, `emily`, `lexi`, `julie`); a soft, low one is lost in a small speaker |
+| One voice louder than the other | Nothing, usually: both are brought to the same loudness. `tts.cloud.volume` (cloud) and `tts.volume` (on-device) trim each from there |
 | Softer honks | `tts.honk_volume = 0.6` |
-| More or less of a goose voice | `tts.goose_voice`: 0 is her plain voice, 1 the most goose-like (default 0.7: higher, honky, and raspy, with every word still clear). In setup mode, **Hear her** tries a value before you save it |
+| More or less of a goose voice | `tts.goose_voice`: 0 is her plain voice, 1 the most goose-like (default 0.4: honky, a little raspy, and a little higher, with every word still clear). `sudo lucy say --goose 1 "Honk! Hello!"` tries a value, and so does **Hear her** in setup mode |
 | More or fewer honks | `turn.opening_honk_chance` (0 to 1): how often she starts a reply with a honk of her own. The prompt asks for honks in most answers too |
 | Louder or softer chimes | `session.earcon_volume` (1 is a little louder than her voice) |
 | Children may not change her volume as much | A smaller range with `volume.max_db` and `volume.min_db` |

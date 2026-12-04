@@ -1,4 +1,4 @@
-"""Lucy's goose voice: smaller, honky, raspy, at her usual level, and seamless as it streams."""
+"""Lucy's goose voice: honky, raspy, smaller, at her usual level, and seamless as it streams."""
 
 from collections.abc import AsyncGenerator
 
@@ -7,6 +7,7 @@ import pytest
 
 from lucy.core.audio import Pcm
 from lucy.core.goose_voice import GooseVoice, Goosifier, Rasp, design_filter, pitch_ratio
+from lucy.core.levelling import SPEECH_DBFS
 from lucy.core.speech import render
 
 RATE = 22_050
@@ -26,13 +27,13 @@ class Recording:
             yield Pcm(data[start : start + self._part], RATE)
 
 
-def speech_like_noise(seconds: float = 2.0, dbfs: float = -17.0) -> np.ndarray:
-    """Noise with the long-term spectrum of speech: the same power in each octave from
-    100 Hz to 400 Hz, and 6.5 dB less per octave above that."""
+def speech_like_noise(seconds: float = 2.0, dbfs: float = -18.0) -> np.ndarray:
+    """Noise with the long-term spectrum of Lucy's voices: the same power in each octave
+    from 100 Hz to 800 Hz, and 4 dB less per octave above that."""
     rng = np.random.default_rng(1)
     frames = round(seconds * RATE)
     freqs = np.maximum(np.fft.rfftfreq(frames, 1 / RATE), 1.0)
-    per_octave = np.where(freqs < 400, 1.0, (400 / freqs) ** (6.5 / 3.01))
+    per_octave = np.where(freqs < 800, 1.0, (800 / freqs) ** (4.0 / 3.01))
     spectrum = np.fft.rfft(rng.standard_normal(frames)) * np.sqrt(per_octave / freqs)
     noise = np.fft.irfft(np.where(freqs > 100, spectrum, 0), frames)
     return noise * (10 ** (dbfs / 20) / np.sqrt(np.mean(noise**2)))
@@ -69,7 +70,7 @@ def test_raises_her_pitch() -> None:
     peak_hz = np.fft.rfftfreq(out.size, 1 / RATE)[np.argmax(spectrum)]
     assert peak_hz == pytest.approx(200 * pitch_ratio(1.0), abs=1.5)
     assert out.size == pytest.approx(tone.size / pitch_ratio(1.0), rel=0.01)
-    assert pitch_ratio(0.7) == pytest.approx(1.175)  # nearly three semitones, as she ships
+    assert pitch_ratio(0.4) == pytest.approx(1.08)  # over a semitone, as she ships
 
 
 def test_gives_her_a_gooses_resonances_and_drops_the_chest_tones() -> None:
@@ -83,9 +84,32 @@ def test_gives_her_a_gooses_resonances_and_drops_the_chest_tones() -> None:
         before = band_power(speech, low / ratio, high / ratio)
         return float(10 * np.log10(band_power(out, low, high) / before))
 
-    assert gain_db(1350) > gain_db(2900) + 3  # a gentler windpipe ring, over the dip
-    assert gain_db(4000) > gain_db(2900) + 0.5  # a gentler brassy edge
-    assert gain_db(1350) > gain_db(200) + 6  # and less emphasis on deep chest tones
+    assert gain_db(1350) > gain_db(2900) + 5  # the windpipe's ring, over the dip
+    assert gain_db(4000) > gain_db(2900) + 2  # the brassy edge, over it too
+    assert gain_db(1350) > gain_db(200) + 8  # and the chest tones are gone
+    assert 4 < gain_db(1350) < 8  # a resonance, not a whistle
+
+
+def test_her_resonances_ring_after_a_sound_not_before_it() -> None:
+    """Minimum phase, like a real windpipe. (A linear-phase filter this long would answer a
+    click 6 ms late, with half its ringing ahead of it, which smears consonants.)"""
+    taps = design_filter(RATE, 1.0)
+    energy = np.cumsum(taps**2) / np.sum(taps**2)
+    assert energy[round(0.002 * RATE)] > 0.99  # nearly all of it within 2 ms of the click
+    assert np.argmax(np.abs(taps)) < round(0.0005 * RATE)  # and the click itself comes first
+    assert abs(taps[-1]) < 1e-6  # nothing left to cut off at the end
+
+
+@pytest.mark.parametrize("strength", [0.3, 0.7, 1.0])
+def test_the_filter_is_as_designed_despite_its_phase(strength: float) -> None:
+    """The dip it should have between the ring and the edge is there, at the right place."""
+    taps = design_filter(RATE, strength)
+    heard = np.fft.rfftfreq(8192, 1 / RATE) * pitch_ratio(strength)
+    gain = 20 * np.log10(np.abs(np.fft.rfft(taps, 8192)))
+    band = (heard > 800) & (heard < 2200)
+    assert heard[band][np.argmax(gain[band])] == pytest.approx(1350, rel=0.06)
+    band = (heard > 2200) & (heard < 3600)
+    assert heard[band][np.argmin(gain[band])] == pytest.approx(2900, rel=0.12)
 
 
 @pytest.mark.parametrize("strength", [0.3, 0.7, 1.0])
@@ -98,6 +122,13 @@ def test_keeps_her_level(strength: float) -> None:
 def test_loud_speech_is_rounded_off_not_clipped() -> None:
     out = goosify(speech_like_noise(dbfs=-6.0), 1.0)
     assert np.abs(out).max() < 1.0
+
+
+def test_speech_at_her_usual_level_has_room_for_the_resonances() -> None:
+    """At the level her voices arrive at (lucy.core.levelling), the limiter is barely
+    touched even at full strength. That is what lets her be this much of a goose."""
+    out = goosify(speech_like_noise(dbfs=SPEECH_DBFS), 1.0)
+    assert np.mean(np.abs(out) > 0.85) < 0.001
 
 
 def test_parts_join_without_a_seam() -> None:

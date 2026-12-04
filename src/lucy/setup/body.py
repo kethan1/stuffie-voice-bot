@@ -8,7 +8,6 @@ saved, so a grown-up can try a loudness, a goose voice, or a beak power first.
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
 from typing import Protocol
 
@@ -17,11 +16,10 @@ from lucy.adapters.piper_tts import PiperSpeech
 from lucy.adapters.sound import SoundDeviceSpeaker
 from lucy.assembly import as_goose, load_on_device_voice, open_motors, open_speaker
 from lucy.config import Config
-from lucy.core.audio import Pcm, amplify
 from lucy.core.errors import ConfigError, LucyError
 from lucy.core.goose_voice import pitch_ratio
+from lucy.core.levelling import LevelledVoice
 from lucy.core.motion import MotionSettings, Puppeteer, exercise
-from lucy.core.ports import TextToSpeech
 from lucy.core.speech import render
 
 log = logging.getLogger(__name__)
@@ -42,22 +40,6 @@ class Body(Protocol):
         ...
 
 
-class _Louder:
-    """A voice at another loudness (honks are added afterwards, at their own loudness)."""
-
-    def __init__(self, tts: TextToSpeech, gain: float) -> None:
-        self._tts = tts
-        self._gain = gain
-
-    @property
-    def sample_rate(self) -> int:
-        return self._tts.sample_rate
-
-    async def stream(self, text: str) -> AsyncGenerator[Pcm, None]:
-        async for part in self._tts.stream(text):
-            yield amplify(part, self._gain)
-
-
 class LucysBody:
     def __init__(self, config: Config, stack: AsyncExitStack) -> None:
         self._config = config
@@ -70,8 +52,7 @@ class LucysBody:
     async def open(self) -> None:
         """Load the voice (a few seconds on a Pi) and claim the motors, if she has them."""
         config = self._config
-        # At full loudness: each line is scaled to the loudness wanted (see _speak).
-        self._piper = piper = await asyncio.to_thread(load_on_device_voice, config, volume=1.0)
+        self._piper = piper = await asyncio.to_thread(load_on_device_voice, config)
         self._stack.callback(piper.close)
         puppeteer = None
         if config.motors.enabled:
@@ -113,9 +94,10 @@ class LucysBody:
     ) -> None:
         if self._piper is None or self._speaker is None:
             raise LucyError("Lucy's voice is not loaded")
-        # At the pace this goose voice needs, which may not be the saved one's.
-        louder = _Louder(self._piper.slowed(pitch_ratio(goose_voice)), volume)
-        voice = as_goose(louder, goose_voice=goose_voice, honk_volume=honk_volume)
+        # At the pace this goose voice needs and the loudness asked for, which may not be
+        # the saved ones. (Honks are added afterwards, at their own loudness.)
+        levelled = LevelledVoice(self._piper.slowed(pitch_ratio(goose_voice)), volume=volume)
+        voice = as_goose(levelled, goose_voice=goose_voice, honk_volume=honk_volume)
         async with self._lock:
             clip = await render(voice, text)
             await self._speaker.enqueue(clip)

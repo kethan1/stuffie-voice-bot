@@ -13,11 +13,13 @@ a sentence or two, short and cheeky, usually starting within about a second.
 * **Natural voice:** Lucy speaks with Speechify's `simba-3.2`, one of the most
   natural-sounding voices available (11th of 103 in a blind listening arena).
   It is free for up to 500,000 characters a month, about 3,000 replies, with no
-  credit card. Her on-device Piper voice takes over whenever the cloud voice
-  can't speak, so she never goes silent.
+  credit card. Hers is `carly`, the highest and quickest of its upbeat voices
+  and one of the brightest: a voice a small speaker carries across a classroom.
+  Her on-device Piper voice takes over whenever the cloud voice can't speak, at
+  the same loudness, so she never goes silent.
 * **A goose, through and through:** whichever voice speaks, it goes through her
-  goose voice: higher and smaller, honky, and raspy as she starts each phrase,
-  while every word stays clear. She honks a lot (never in a sad or serious
+  goose voice: honky, raspy as she starts each phrase, and a little higher and
+  smaller, while every word stays clear. She honks a lot (never in a sad or serious
   answer), and when she says "Honk!" you hear a goose call, not the word read
   aloud: the low growl, the break, and the short bright honk of a Canada goose,
   synthesised on the Pi from measurements of real ones.
@@ -118,8 +120,10 @@ a laptop, put them in `.env` instead (see below).
 
 The Speechify key is optional. Without it, or once the month's free characters
 are used up, Lucy speaks with her on-device voice. `sudo lucy voices` lists the
-cloud voices, with samples to listen to; set `voice_id` under `[tts.cloud]` in
-`/etc/lucy/config.toml` to change hers.
+cloud voices, with samples to listen to, and `sudo lucy say --voice emily
+"Honk! Hello!"` plays one as Lucy would sound with it (`--goose 0.4` tries
+another `tts.goose_voice`). Set `voice_id` under `[tts.cloud]` in
+`/etc/lucy/config.toml`, or "Natural voice" on her settings page, to keep it.
 
 ## Development
 

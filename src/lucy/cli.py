@@ -5,6 +5,7 @@ import asyncio
 import logging
 import sys
 from contextlib import AsyncExitStack, aclosing
+from dataclasses import replace
 from pathlib import Path
 
 from lucy import __version__
@@ -31,6 +32,10 @@ def _parser() -> argparse.ArgumentParser:
     say.add_argument("text")
     say.add_argument(
         "--on-device", action="store_true", help="use the on-device voice, not the cloud voice"
+    )
+    say.add_argument("--voice", metavar="ID", help="try another cloud voice (see: lucy voices)")
+    say.add_argument(
+        "--goose", type=float, metavar="0-1", help="try another tts.goose_voice (0 = plain)"
     )
 
     commands.add_parser("voices", help="list the cloud voices Lucy can speak with")
@@ -81,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 return asyncio.run(run_lucy(config, keyboard=args.keyboard))
             case "say":
+                config = _trying(config, voice_id=args.voice, goose_voice=args.goose)
                 return asyncio.run(_say(config, args.text, on_device=args.on_device))
             case "voices":
                 return asyncio.run(_voices(config))
@@ -107,13 +113,27 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+def _trying(config: Config, *, voice_id: str | None, goose_voice: float | None) -> Config:
+    """``config`` with another cloud voice or goose voice, to hear it before saving it."""
+    tts = config.tts
+    if voice_id:
+        tts = replace(tts, cloud=replace(tts.cloud, voice_id=voice_id))
+    if goose_voice is not None:
+        if not 0 <= goose_voice <= 1:
+            raise ConfigError("--goose must be between 0 (her plain voice) and 1")
+        tts = replace(tts, goose_voice=goose_voice)
+    return replace(config, tts=tts)
+
+
 async def _say(config: Config, text: str, *, on_device: bool) -> int:
     from lucy.assembly import build_voice, load_on_device_voice, open_speaker, start_motion
 
     async with AsyncExitStack() as stack:
         puppeteer = await start_motion(config, stack)  # her beak and body move as she speaks
         on_device_voice = await asyncio.to_thread(load_on_device_voice, config)
-        voice = build_voice(config, on_device_voice, cloud=not on_device)
+        voice = build_voice(
+            config, on_device_voice, cloud=not on_device, moving=puppeteer is not None
+        )
         stack.push_async_callback(voice.aclose)
         speaker = open_speaker(config, voice.tts.sample_rate, listener=puppeteer)
         stack.push_async_callback(speaker.close)
@@ -185,7 +205,12 @@ async def _voices(config: Config) -> int:
         )
         if preview := entry.get("preview_audio"):
             print(f"    listen: {preview}")
-    print(f"\n* = tts.cloud.voice_id ({current}). Set it in the config file to change voice.")
+    print(
+        f"\n* = tts.cloud.voice_id ({current}). Hear another as Lucy would sound with it:\n"
+        '    lucy say --voice ID "Honk! Geese are the greatest."\n'
+        "then set tts.cloud.voice_id to keep it. Bright, high voices suit her; soft, low ones "
+        "get lost in a small speaker."
+    )
     return 0
 
 

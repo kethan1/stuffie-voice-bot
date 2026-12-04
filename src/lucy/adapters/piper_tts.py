@@ -77,7 +77,6 @@ class PiperSpeech:
         threads: int = 3,
         length_scale: float | None = None,
         slower: float = 1.0,
-        volume: float = 1.0,
         speaker_id: int | None = None,
     ) -> None:
         import onnxruntime
@@ -108,7 +107,6 @@ class PiperSpeech:
         self._synthesis = SynthesisConfig(
             speaker_id=speaker_id,
             length_scale=slowed_length_scale(self._length_scale, slower),
-            volume=volume,
         )
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts")
         log.info(

@@ -72,17 +72,20 @@ extra_patterns = []            # more regular expressions that route to "tell a 
 voice = "/opt/lucy/voices/en_US-lessac-medium.onnx"
 threads = 3                    # leave one core free for audio and the event loop
 length_scale = 1.0             # > 1.0 speaks more slowly
-volume = 0.9
-goose_voice = 0.7              # 0 = her plain voice, 1 = as much of a goose as she can be
-                               # (higher and smaller, honky, raspy); either voice
+volume = 1.0                   # 1.0 = her usual loudness, the same as the cloud voice's
+goose_voice = 0.4              # 0 = her plain voice, 1 = as much of a goose as she can be
+                               # (honky, raspy, higher and smaller); either voice
 honk_volume = 1.0              # 1.0 = about as loud as her voice
 
 [tts.cloud]
 # Lucy's natural voice, streamed from Speechify (free: 500,000 characters a month, about
 # 3,000 replies). Used only when the Speechify key is installed (README.md, "API keys").
 model = "simba-3.2"
-voice_id = "harper_32"         # see the choices, with samples to listen to: sudo lucy voices
-volume = 1.0                   # match it to the on-device voice's loudness
+voice_id = "carly"             # high, bright, and quick. Others: sudo lucy voices, and hear
+                               # one as Lucy with: sudo lucy say --voice emily "Honk! Hello!"
+                               # Bright, high voices suit her; soft, low ones get lost in a
+                               # small speaker.
+volume = 1.0                   # 1.0 = her usual loudness, whichever voice it is
 timeout_s = 2.0                # no audio this soon: the on-device voice says the sentence
 rest_s = 60.0                  # after a failure, the on-device voice speaks this long
 

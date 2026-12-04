@@ -24,6 +24,11 @@ not open with a honk, she adds one of her own to some replies (``opening_honk_ch
 never to one that sounds sad or serious. The call is pre-rendered, so it plays the moment
 the first sentence is ready, while the voice is still starting on the words.
 
+A reply may also hold a move she was asked for, written as a stage direction (``*bob*``).
+Each chunk becomes a script (:mod:`lucy.core.moves`): its words cleaned for speech, with
+the moves she knows left among them for her voice to make. The script is what she
+remembers saying, so she knows what she did.
+
 However a turn ends, :meth:`TurnPipeline._finish` keeps it in two places:
 
 * **Lucy's memory** (:mod:`lucy.core.conversation`): what she actually said, even if she
@@ -62,6 +67,7 @@ from lucy.core.errors import (
 from lucy.core.honk import starts_with_honk
 from lucy.core.knock import asks_for_setup
 from lucy.core.metrics import TurnTimer
+from lucy.core.moves import to_script, words_of
 from lucy.core.notes import NoteTaker
 from lucy.core.phrases import Phrase, PhraseBook
 from lucy.core.ports import (
@@ -76,7 +82,6 @@ from lucy.core.ports import (
     TurnLog,
 )
 from lucy.core.tasks import run_together
-from lucy.core.textnorm import to_speakable
 from lucy.core.types import Concern, Message, Outcome, Status, TurnRecord
 from lucy.core.volume import Volume, volume_request
 
@@ -132,7 +137,7 @@ class _Turn:
     reply: list[str] = field(default_factory=list)
     """The model's reply as it streamed in."""
     spoken: list[str] = field(default_factory=list)
-    """The parts of the reply Lucy has said out loud."""
+    """The parts of the reply Lucy has said out loud, with the moves she made among them."""
     opened: bool = False
     """Whether the reply's first words have been voiced (and maybe given a honk)."""
     line: str = ""
@@ -343,12 +348,13 @@ class TurnPipeline:
             log.warning("could not write the turn in the logbook", exc_info=True)
 
     def _speakable(self, text: str) -> str:
-        """The words of one chunk of the reply as Lucy will say them ("" if there are none).
+        """One chunk of the reply as a script for her voice: the words as Lucy will say
+        them, and the moves she makes among them ("" if there is neither).
 
         Raises :class:`ContentRefused` if the reply screen stops them, which is handled like
         the cloud voice refusing a sentence: Lucy stops and says one of her fixed lines.
         """
-        words = to_speakable(text)
+        words = to_script(text)
         if not words:
             return words
         # The chunk as the model wrote it: cleaning it for speech would hide "f***" or "sh!t".
@@ -364,11 +370,12 @@ class TurnPipeline:
 
     def _with_opening_honk(self, words: str, turn: _Turn) -> str:
         """``words`` from the reply; the first of them sometimes get a honk of Lucy's own."""
-        if turn.opened or not words:
+        said = words_of(words)  # a move before her first words is not what she opens with
+        if turn.opened or not said:
             return words
         turn.opened = True
         chance = self._settings.opening_honk_chance
-        if chance <= 0 or starts_with_honk(words) or _SOMBER.search(words):
+        if chance <= 0 or starts_with_honk(said) or _SOMBER.search(said):
             return words
         if self._rng.random() >= chance:
             return words

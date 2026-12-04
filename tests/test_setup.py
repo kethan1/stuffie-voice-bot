@@ -367,7 +367,7 @@ class TestSettingsStore:
         store = SettingsStore(config_file, config_file.parent / "credentials")
         store.update({"tts.cloud.volume": 1.2, "motors.motion.beak_max_power": 0.7})
         text = config_file.read_text()
-        assert "volume = 1.2                   # match it to the on-device voice's loudness" in text
+        assert "volume = 1.2                   # 1.0 = her usual loudness, whichever" in text
         assert "# Lucy the Goose: runtime configuration" in text
         assert store.load().motors.motion.beak_max_power == 0.7
         assert stat.S_IMODE(config_file.stat().st_mode) == 0o644

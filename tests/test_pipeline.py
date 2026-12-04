@@ -578,3 +578,53 @@ class TestOpeningHonks:
             await rig.respond()
             honked += rig.tts.texts[0].startswith("Honk")
         assert 70 < honked < 130
+
+
+class TestMoves:
+    """A move the model writes as a stage direction (lucy.core.moves)."""
+
+    async def test_a_move_reaches_her_voice_where_it_stands_among_her_words(self) -> None:
+        chat = FakeChat(["*bobs up ", "and down* Honk! ", "Bobbing is a goose specialty."])
+        rig = Rig(chat=chat)
+        await rig.respond()
+        assert rig.tts.texts == ["*bob* Honk!", "Bobbing is a goose specialty."]
+
+    async def test_she_remembers_the_move_she_made(self) -> None:
+        rig = Rig(chat=FakeChat(["Watch this! ", "*dance* Honk honk!"]))
+        await rig.respond()
+        said = "Watch this! *dance* Honk honk!"
+        assert rig.conversation.prompt("", "next")[2].content == said
+        assert rig.logbook.turns[0].said == said  # and so do the grown-ups
+
+    async def test_a_move_with_no_words_is_still_an_answer(self) -> None:
+        rig = Rig(chat=FakeChat(["*dance*"]))
+        await rig.respond()
+        assert rig.tts.texts == ["*dance*"]
+        assert rig.logbook.turns[0].outcome is Outcome.ANSWERED
+
+    async def test_what_she_cannot_do_is_neither_said_nor_done(self) -> None:
+        rig = Rig(chat=FakeChat(["*spins around* Whee! ", "*giggles* ", "Did you see?"]))
+        await rig.respond()
+        assert rig.tts.texts == ["Whee!", "Did you see?"]
+
+    async def test_the_reply_screen_still_reads_what_the_model_wrote(self) -> None:
+        rig = Rig(chat=FakeChat(["*bob* You are so stupid. ", "Honk!"]))
+        await rig.respond()
+        assert rig.logbook.turns[0].outcome is Outcome.STOPPED
+        assert rig.spoken_phrase(Phrase.BE_KIND)
+
+    async def test_a_move_before_her_honk_does_not_earn_a_second_honk(self) -> None:
+        rig = Rig(chat=FakeChat(["*bob* Honk! Watch me go."]), opening_honk_chance=1.0)
+        await rig.respond()
+        assert rig.tts.texts[0] == "*bob* Honk!"
+
+    async def test_her_own_honk_comes_before_a_move_that_opens_her_reply(self) -> None:
+        rig = Rig(chat=FakeChat(["*bob* Watch me go."]), opening_honk_chance=1.0)
+        await rig.respond()
+        assert rig.tts.texts[0] in ("Honk! *bob* Watch me go.", "Honk honk! *bob* Watch me go.")
+
+    async def test_a_move_by_itself_is_not_her_opening_words(self) -> None:
+        rig = Rig(chat=FakeChat(["*bob*\n\n", "Watch me go."]), opening_honk_chance=1.0)
+        await rig.respond()
+        assert rig.tts.texts[0] == "*bob*"
+        assert rig.tts.texts[1] in ("Honk! Watch me go.", "Honk honk! Watch me go.")
