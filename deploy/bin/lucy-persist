@@ -1,10 +1,7 @@
 #!/bin/sh
-# Keep setup mode's changes across a power-off when the root filesystem is read-only
-# (deploy/install.sh --read-only, which uses raspi-config's overlay). Then everything written
-# goes to RAM, so this copies Lucy's settings, the saved Wi-Fi networks, and her logbook (the
-# conversations she has written down) through to the SD card, the way overlayroot-chroot does.
-# Run as root by lucy-setup.service when setup ends, while Lucy is resting, so the logbook is
-# closed. On a normal, writable root it does nothing: the files are already on the card.
+# On a read-only overlay root (install.sh --read-only), copy Lucy's settings, Wi-Fi networks,
+# and logbook through to the SD card, like overlayroot-chroot. Run as root by
+# lucy-setup.service when setup ends, while the logbook is closed. No-op on a writable root.
 set -eu
 
 LOWER=/media/root-ro   # where the overlay keeps the SD card's own (read-only) root

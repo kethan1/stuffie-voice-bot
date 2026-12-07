@@ -1,4 +1,4 @@
-"""Lucy's logbook: the SQLite file her conversations are written to, and read back from."""
+"""The SQLite conversation logbook."""
 
 import contextlib
 import logging
@@ -32,7 +32,7 @@ def screened(conversation: int, heard: str) -> TurnRecord:
 
 
 class Book:
-    """A logbook in a temporary directory, with a clock the test moves."""
+    """Logbook in a temp dir with a test-controlled clock."""
 
     def __init__(self, tmp_path: Path, *, keep_days: int = 30) -> None:
         self.path = tmp_path / "state" / "logbook.db"
@@ -44,14 +44,14 @@ class Book:
         return Logbook(self.path, keep_days=self.keep_days, clock=lambda: self.now)
 
     def write(self, *turns: TurnRecord, after_s: float = 1.0) -> None:
-        """Record each turn ``after_s`` after the last, and wait until they are on disk."""
+        """Record each turn ``after_s`` after the last and wait until on disk."""
         for turn in turns:
             self.now += after_s
             self.book.record(turn)
-        self.book._writer.submit(lambda: None).result(2.0)  # the writer has caught up
+        self.book._writer.submit(lambda: None).result(2.0)  # wait for the writer
 
     def restart(self) -> None:
-        """What a restart of Lucy does: the last rows are written, and a new Logbook opens."""
+        """Simulate a restart: flush, then open a new Logbook."""
         self.book.close()
         self.book = self.open()
 
@@ -71,7 +71,7 @@ def test_turns_are_read_back_by_conversation_latest_first(tmp_path: Path) -> Non
 
 
 def test_a_logbook_from_before_the_offline_brain_went_keeps_working(tmp_path: Path) -> None:
-    """Older logbooks have a ``brain`` column too (cloud or local). It is left alone."""
+    """Older logbooks have a ``brain`` column (cloud or local); it is left alone."""
     path = tmp_path / "state" / "logbook.db"
     path.parent.mkdir()
     with contextlib.closing(sqlite3.connect(path)) as db, db:
@@ -137,7 +137,7 @@ def test_old_conversations_are_deleted_as_new_ones_begin(tmp_path: Path) -> None
     book = Book(tmp_path, keep_days=7)
     book.write(said(0, "a week ago"))
     book.write(said(1, "yesterday"), after_s=6 * DAY_S)
-    book.write(said(1, "still yesterday"), after_s=2 * DAY_S)  # same conversation: nothing goes
+    book.write(said(1, "still yesterday"), after_s=2 * DAY_S)  # same conversation: no prune
     assert book.book.summary().turns == 3
     book.write(said(2, "today"))
     assert [c.turns[0].heard for c in book.book.conversations()] == ["today", "yesterday"]
@@ -163,7 +163,7 @@ def test_deleting_everything_leaves_none_of_it_in_the_file(tmp_path: Path) -> No
 
 
 def test_reading_never_makes_the_file(tmp_path: Path) -> None:
-    # Setup mode runs as root: a file it made could not be written by Lucy afterwards.
+    # Setup mode runs as root; a file it made would be unwritable by Lucy.
     book = Book(tmp_path)
     assert book.book.conversations() == []
     assert book.book.summary().turns == 0
@@ -229,9 +229,9 @@ def test_a_broken_file_is_an_error_to_read_and_check(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="no folder is closed to root")
 def test_a_folder_closed_to_the_reader_is_an_error_not_an_empty_logbook(tmp_path: Path) -> None:
-    """Setup mode is not the lucy user, who owns /var/lib/lucy (mode 0700). If it is kept
-    out, that must be a LogbookError: any other error stopped setup mode before its Wi-Fi
-    came on, and "no conversations" would be untrue."""
+    """Setup mode isn't the lucy user (owner of /var/lib/lucy, 0700). Being shut out must be a
+    LogbookError: other errors stopped setup mode before its Wi-Fi came up, and "no
+    conversations" would be untrue."""
     book = Book(tmp_path)
     book.write(said(0, "hi lucy"))
     book.path.parent.chmod(0)
@@ -266,7 +266,7 @@ def test_the_file_is_plain_sqlite(tmp_path: Path) -> None:
 
 
 class TestDeployment:
-    """The service files give Lucy, and setup mode, the access the logbook needs."""
+    """Service files give Lucy and setup mode the logbook access they need."""
 
     def test_lucy_may_write_where_the_logbook_lives_by_default(self) -> None:
         from lucy.config import Config, load_config
@@ -283,8 +283,8 @@ class TestDeployment:
         unit = (REPO / "deploy" / "systemd" / "lucy-setup.service").read_text()
         (paths,) = [line for line in unit.splitlines() if line.startswith("ReadWritePaths=")]
         assert "-/var/lib/lucy" in paths.split()  # "-": absent until Lucy has run once
-        # The folder is the lucy user's alone (StateDirectoryMode=0700), and setup mode is
-        # root with a bounding set: without this capability it is shut out like anyone else.
+        # Setup mode is root with a bounding set: without this capability the 0700 folder
+        # shuts it out like anyone else.
         (capabilities,) = [
             line for line in unit.splitlines() if line.startswith("CapabilityBoundingSet=")
         ]

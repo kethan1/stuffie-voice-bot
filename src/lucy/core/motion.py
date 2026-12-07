@@ -1,37 +1,11 @@
-"""Lucy's beak and body, moving in time with every sound she makes.
+"""Beak and body motors (L293D, docs/HARDWARE.md) in time with Lucy's sound.
 
-Lucy has two DC motors on an L293D driver (docs/HARDWARE.md). The beak motor
-pushes her beak open against a spring, and the spring snaps it shut when the
-motor lets go. The body motor wiggles her, one way or both. :class:`Puppeteer`
-decides what they do:
-
-* **The beak follows her voice.** Each clip is measured in 25 ms frames, and the
-  beak opens as wide as the frame is loud: wide on a stressed syllable, shut in
-  the gaps between words. It opens at once and closes over a few frames, the
-  way a spring-loaded beak moves.
-* **A honk is a flap.** Each goose call carries a honk cue
-  (:class:`~lucy.core.audio.Cue`), so her body flaps through it, even inside a
-  pre-rendered line such as the greeting.
-* **She bobs as she talks.** When she starts a phrase after a pause, her body
-  bobs, at most every ``bob_every_s``, alternating ways (if it can) like a sway.
-* **She ponders.** When a child lets go of her wing, she tilts while she thinks.
-* **She moves when asked.** A move she makes on purpose (:mod:`lucy.core.moves`)
-  arrives as a pause in her speech, cued as that move. For as long as it lasts
-  her body and beak do its :class:`Routine`, and nothing else.
-* **She keeps still while listening.** Nothing moves while the microphone is
-  open, so no motor noise gets into what she hears.
-* **Chimes are not her voice,** so her beak stays shut through the earcons.
-
-Timing: the speaker reports when each clip's first sample will reach the
-loudspeaker (:class:`~lucy.core.ports.PlaybackListener`), so every move is timed
-against the sound itself, not against when it was queued. Moves start
-``lead_s`` early, because a motor takes a moment to get going. Barge-in stops
-everything at once.
-
-Safety and power: motor power is capped, no motor runs longer than
-``max_hold_s`` without a short rest (so a stalled motor cannot overheat inside
-the plush), and whenever nothing is moving both motors coast, with the
-driver's outputs off.
+The beak is spring-return: it opens with loudness per 25 ms frame and closes over a few
+frames. The body flaps on honk cues, bobs at phrase starts, tilts while thinking, and plays
+a :class:`Routine` on move cues. Nothing moves while listening (motor noise), and chimes
+keep the beak shut. Moves are timed against when audio reaches the speaker, ``lead_s``
+early. ``max_hold_s`` rests a stalled motor before it overheats in the plush; idle motors
+coast.
 """
 
 import asyncio
@@ -48,52 +22,48 @@ import numpy.typing as npt
 from lucy.core.audio import CueKind, Pcm
 from lucy.core.levelling import SPEECH_DBFS
 from lucy.core.ports import Motors
-from lucy.core.types import Motor, Move, Status
+from lucy.core.types import Motor, Move, Status, ranged
 
 log = logging.getLogger(__name__)
 
 Levels = npt.NDArray[np.float64]
 
 FRAME_S = 0.025
-"""How often the beak can change: 40 times a second, quicker than a motor can follow."""
-# Lucy's speech arrives at one level, whichever voice it is (lucy.core.levelling), so the
-# beak can be set against it:
-_QUIET_DBFS = SPEECH_DBFS - 16.0  # a frame this quiet (the gap between words) leaves it shut
-_LOUD_DBFS = SPEECH_DBFS + 2.0  # a frame this loud (a stressed syllable) opens it wide
-_POSITIONS = 10  # openings are rounded to tenths: finer steps are invisible, and cost writes
-_CLOSING_PER_FRAME = 0.34  # the beak takes about three frames (75 ms) to shut fully
-_PAUSE_S = 0.25  # this much quiet before a sound makes it the start of a phrase
-_PHRASE_LEVEL = 0.3  # how loud (as a beak opening) the start of a phrase must be
-_CONTIGUOUS_S = 0.03  # a clip starting this close to the last one's end continues its sound
-_SHUT_AFTER_S = 0.1  # if no clip continues the sound by then, the beak shuts
-_HOLD_REST_S = 0.2  # a motor rests this long once it has run for max_hold_s
+"""Beak update period; faster than a motor can follow."""
+# Relative to the levelled speech level (lucy.core.levelling).
+_QUIET_DBFS = SPEECH_DBFS - 16.0  # gap between words: shut
+_LOUD_DBFS = SPEECH_DBFS + 2.0  # stressed syllable: wide open
+_POSITIONS = 10  # round to tenths: finer steps are invisible and cost writes
+_CLOSING_PER_FRAME = 0.34  # about 75 ms to shut fully
+_PAUSE_S = 0.25  # quiet needed before a phrase start
+_PHRASE_LEVEL = 0.3  # beak opening that counts as a phrase start
+_CONTIGUOUS_S = 0.03  # a clip this close to the last one continues its sound
+_SHUT_AFTER_S = 0.1  # shut the beak if no clip continues the sound by then
+_HOLD_REST_S = 0.2  # rest after running max_hold_s
 _SLACK_S = 0.002  # moves due this close together are made together
 
 
 @dataclass(frozen=True, slots=True)
 class MotionSettings:
-    lead_s: float = 0.05
-    """Start each move this much before its sound, since a motor takes a moment to respond."""
-    beak_min_power: float = 0.35
-    """The least power that moves the beak at all (it has to overcome the spring)."""
-    beak_max_power: float = 0.8
-    """Power for a wide-open beak: enough to open it fully, not enough to slam it."""
-    body_power: float = 0.6
+    lead_s: float = ranged(0.05, 0, 0.3)
+    """Seconds to start each move ahead of its sound, for motor spin-up."""
+    beak_min_power: float = ranged(0.35, 0, 1)
+    """Least power (0-1) that opens the beak against its spring."""
+    beak_max_power: float = ranged(0.8, 0, 1)
+    """Power (0-1) for a wide-open beak; enough to open fully without slamming."""
+    body_power: float = ranged(0.6, 0, 1)
     body_two_way: bool = True
-    """False if the body motor may only run forward (for example, against a return spring)."""
-    bob_every_s: float = 2.5
-    """Bob at the start of a phrase at most this often; 0 turns bobbing off (honks still flap)."""
+    """False if the body motor may only run forward (e.g. against a return spring)."""
+    bob_every_s: float = ranged(2.5, 0, 30)
+    """Minimum seconds between phrase-start bobs; 0 disables bobbing (honks still flap)."""
     max_hold_s: float = 2.0
-    """No motor runs longer than this without a short rest, so a stalled one cannot overheat."""
+    """Seconds a motor may run before a forced rest, so a stall cannot overheat."""
 
 
 @dataclass(frozen=True, slots=True)
 class Step:
-    """Part of a gesture: ``seconds`` at ``power``.
-
-    For her body, ``power`` is a fraction of ``body_power``, and below zero runs it
-    backward. For her beak (in a :class:`Routine`), it is how far open it is, from 0 to 1.
-    """
+    """``seconds`` at ``power``: for the body a signed fraction of ``body_power``
+    (negative runs backward), for the beak an opening from 0 to 1."""
 
     seconds: float
     power: float
@@ -102,27 +72,24 @@ class Step:
 Gesture = tuple[Step, ...]
 
 PONDER: Gesture = (Step(0.25, 0.5), Step(0.25, -0.5))
-"""A thoughtful tilt and back, while Lucy waits for her answer."""
+"""Tilt and back while thinking."""
 BOB: Gesture = (Step(0.16, 0.7),)
-"""A small bob at the start of a phrase."""
 
 
 def flap(seconds: float) -> Gesture:
-    """A flap that lasts as long as the honk it goes with: out, back, and still again."""
+    """A flap lasting ``seconds``: out, back, then still."""
     return (Step(0.55 * seconds, 1.0), Step(0.35 * seconds, -1.0))
 
 
 @dataclass(frozen=True, slots=True)
 class Routine:
-    """What Lucy's motors do for a move she makes on purpose: her body and her beak, each
-    with its own gesture, from the same moment."""
+    """Body and beak gestures for a deliberate move, starting together."""
 
     body: Gesture = ()
     beak: Gesture = ()
 
     @property
     def seconds(self) -> float:
-        """How long the move takes."""
         return max(_seconds(self.body), _seconds(self.beak))
 
 
@@ -130,36 +97,24 @@ def _seconds(gesture: Sequence[Step]) -> float:
     return sum(step.seconds for step in gesture)
 
 
-def _repeated(times: int, *steps: Step) -> Gesture:
-    return steps * times
-
-
-# She dances at about 165 beats a minute: two bobs and a big flap, twice, with a clack of her
-# beak on every beat.
+# About 165 bpm: bob, bob, flap, twice, with a beak clack on every beat.
 _BOB_BEAT = (Step(0.16, 0.7), Step(0.14, -0.7), Step(0.06, 0.0))
 _FLAP_BEATS = (Step(0.28, 1.0), Step(0.26, -1.0), Step(0.18, 0.0))
 _CLACK_BEAT = (Step(0.12, 1.0), Step(0.24, 0.0))
 
 ROUTINES: Mapping[Move, Routine] = {
-    Move.BOB: Routine(body=_repeated(3, Step(0.16, 0.7), Step(0.14, -0.7))),
-    Move.NOD: Routine(body=_repeated(2, Step(0.24, 0.5), Step(0.24, -0.5))),
-    Move.FLAP: Routine(body=_repeated(3, Step(0.2, 1.0), Step(0.13, -1.0), Step(0.05, 0.0))),
-    Move.WIGGLE: Routine(body=_repeated(5, Step(0.1, 0.8), Step(0.1, -0.8))),
-    Move.DANCE: Routine(
-        body=_repeated(2, *_BOB_BEAT, *_BOB_BEAT, *_FLAP_BEATS),
-        beak=_repeated(8, *_CLACK_BEAT),
-    ),
-    Move.SNAP: Routine(beak=_repeated(3, Step(0.12, 1.0), Step(0.14, 0.0))),
+    Move.BOB: Routine(body=(Step(0.16, 0.7), Step(0.14, -0.7)) * 3),
+    Move.NOD: Routine(body=(Step(0.24, 0.5), Step(0.24, -0.5)) * 2),
+    Move.FLAP: Routine(body=(Step(0.2, 1.0), Step(0.13, -1.0), Step(0.05, 0.0)) * 3),
+    Move.WIGGLE: Routine(body=(Step(0.1, 0.8), Step(0.1, -0.8)) * 5),
+    Move.DANCE: Routine(body=(*_BOB_BEAT, *_BOB_BEAT, *_FLAP_BEATS) * 2, beak=_CLACK_BEAT * 8),
+    Move.SNAP: Routine(beak=(Step(0.12, 1.0), Step(0.14, 0.0)) * 3),
     Move.OPEN: Routine(beak=(Step(1.0, 1.0),)),
 }
-"""Each move she can make on purpose. They are made to be told apart with one body motor: a
-bob is quick and small, a nod slow and gentle, a flap big, a wiggle fast, and a dance is a
-rhythm of them with her beak keeping time. A body that only runs one way rests through the
-backward steps, which leaves the same rhythm. A step that is still (power 0) also lets a
-motor rest, so the longest routine never runs one for ``max_hold_s`` on end.
+"""Routines distinct on one body motor (bob quick, nod slow, flap big, wiggle fast).
 
-How far each one carries her depends on what her body motor is linked to: after changing
-the mechanism, play them (``lucy say "*bob* *flap* *dance*"``) and adjust the steps here.
+Still steps (power 0) keep every routine under ``max_hold_s``. After changing the
+mechanism, retune with ``lucy say "*bob* *flap* *dance*"``.
 """
 
 
@@ -167,11 +122,9 @@ the mechanism, play them (``lucy say "*bob* *flap* *dance*"``) and adjust the st
 
 
 def loudness(audio: Pcm) -> Levels:
-    """How far open the beak should be (0 to 1) for each frame of ``audio``, unsmoothed.
+    """Unsmoothed beak opening (0 to 1) per :data:`FRAME_S` frame; chimes count as silence.
 
-    Frames are :data:`FRAME_S` long from the start of the clip. The last one may be
-    shorter, and is measured over the samples it has, so a word split across two
-    streamed parts does not dip at the seam. Chimes count as silence.
+    A short last frame is measured over its own samples, so no dip at stream seams.
     """
     samples = audio.samples().astype(np.float64) / 32768.0
     if samples.size == 0:
@@ -192,10 +145,7 @@ def loudness(audio: Pcm) -> Levels:
 
 
 def beak_openings(levels: Levels, start: float = 0.0) -> Levels:
-    """Smooth ``levels`` the way the beak moves: open at once, shut over a few frames.
-
-    ``start`` is the opening the beak already has. The result is rounded to tenths.
-    """
+    """Open at once, shut over a few frames, from opening ``start``; rounded to tenths."""
     openings = np.empty_like(levels)
     opening = start
     for index, level in enumerate(levels):
@@ -206,11 +156,7 @@ def beak_openings(levels: Levels, start: float = 0.0) -> Levels:
 
 
 def beak_through(openings: Levels, start_s: float, gesture: Gesture) -> None:
-    """Write a routine's beak ``gesture`` over ``openings`` (one per frame), from ``start_s``
-    into the clip: for that long her beak makes the move, whatever the sound is doing.
-
-    Steps that would run past the end of the clip are cut off there.
-    """
+    """Overwrite ``openings`` with a routine's beak ``gesture`` from ``start_s``, cut at the end."""
     at = start_s
     for step in gesture:
         first, last = round(at / FRAME_S), round((at + step.seconds) / FRAME_S)
@@ -219,9 +165,9 @@ def beak_through(openings: Levels, start_s: float, gesture: Gesture) -> None:
 
 
 def phrase_starts(levels: Levels, quiet_before_s: float) -> tuple[list[float], float]:
-    """When phrases start after a pause (seconds into the clip), and the quiet left at its end.
+    """Phrase start times in the clip, and the quiet seconds at its end.
 
-    ``quiet_before_s`` is how long it had already been quiet when the clip started.
+    ``quiet_before_s`` is how long it had been quiet before the clip.
     """
     starts: list[float] = []
     quiet = quiet_before_s
@@ -239,16 +185,13 @@ def phrase_starts(levels: Levels, quiet_before_s: float) -> tuple[list[float], f
 
 
 class Puppeteer:
-    """Drives Lucy's motors in time with what she plays.
-
-    It is both an :class:`~lucy.core.ports.Indicator` (what Lucy is doing) and a
-    :class:`~lucy.core.ports.PlaybackListener` (what the speaker plays, and when).
-    """
+    """Drives the motors; both an :class:`~lucy.core.ports.Indicator` and a
+    :class:`~lucy.core.ports.PlaybackListener`."""
 
     def __init__(self, motors: Motors, settings: MotionSettings) -> None:
         self._motors = motors
         self._settings = settings
-        # (when, tie-breaker, motor, power): a heap of moves, earliest first
+        # heap of (when, tie-breaker, motor, power)
         self._moves: list[tuple[float, int, Motor, float]] = []
         self._order = itertools.count()
         self._timer: asyncio.TimerHandle | None = None
@@ -261,10 +204,10 @@ class Puppeteer:
         self._forget_sound()
 
     def _forget_sound(self) -> None:
-        """Start afresh: nothing has played, and it has been quiet for a long time."""
-        self._sound_end = -math.inf  # when the last clip reported finishes playing
-        self._beak_end = 0.0  # the beak's opening at that moment
-        self._quiet_end = math.inf  # how long it had been quiet by then
+        """Reset to: nothing played, long quiet."""
+        self._sound_end = -math.inf  # when the last reported clip ends
+        self._beak_end = 0.0  # beak opening then
+        self._quiet_end = math.inf  # quiet seconds by then
         self._body_free_at = -math.inf
         self._last_bob = -math.inf
         self._bob_way = 1.0
@@ -285,7 +228,7 @@ class Puppeteer:
 
     def playing(self, audio: Pcm, at: float) -> None:
         if self._listening or audio.frames == 0:
-            return  # the microphone is open (keep still and quiet), or there is no sound
+            return  # keep still while the mic is open
         settings = self._settings
         gap = at - self._sound_end
         contiguous = gap < _CONTIGUOUS_S
@@ -307,7 +250,7 @@ class Puppeteer:
                 self._push(begin + index * FRAME_S, Motor.BEAK, self._beak_power(opening))
                 last = opening
 
-        # What her body does on purpose: a flap for each honk, and the moves she was asked for.
+        # Flaps for honks, plus requested moves.
         shows = [
             (begin + cue.start_s, flap(cue.duration_s))
             for cue in audio.cues
@@ -317,16 +260,16 @@ class Puppeteer:
         planned: list[tuple[float, Gesture | None]] = [*shows]  # None: a bob, if there is room
         if settings.bob_every_s > 0:
             planned += [(begin + offset, None) for offset in starts]
-        # In time order, so a bob between two honks is judged against the body as it is then.
+        # In time order, so each bob is judged against the body's state at that moment.
         for when, gesture in sorted(planned, key=lambda move: move[0]):
             if gesture is not None:
-                self._perform(gesture, when, take_over=True)  # these are always made
+                self._perform(gesture, when, take_over=True)
                 continue
             if when - self._last_bob < settings.bob_every_s:
                 continue
             bob = (Step(BOB[0].seconds, BOB[0].power * self._bob_way),)
             if any(_overlap(when, bob, start, show) for start, show in shows):
-                continue  # a honk or a move is coming: that is enough
+                continue  # a honk or move is coming
             if self._perform(bob, when, take_over=False):
                 self._last_bob = when
                 if settings.body_two_way:
@@ -355,9 +298,9 @@ class Puppeteer:
         return low + opening * (high - low)
 
     def _perform(self, gesture: Gesture, when: float, *, take_over: bool) -> bool:
-        """Plan a body gesture from ``when``. False if the body is busy and it may not take over.
+        """Plan a body gesture at ``when``; False if busy and not ``take_over``.
 
-        Taking over drops whatever the body had planned from ``when`` on.
+        Taking over drops the body's moves planned from ``when`` on.
         """
         if when < self._body_free_at:
             if not take_over:
@@ -381,7 +324,7 @@ class Puppeteer:
         heapq.heappush(self._moves, (when, next(self._order), motor, power))
 
     def _watch_for_silence(self) -> None:
-        """Shut the beak shortly after the sound ends, unless another clip carries it on."""
+        """Shut the beak shortly after the sound ends, unless another clip continues it."""
         if self._shut is not None:
             self._shut.cancel()
             self._shut = None
@@ -398,7 +341,7 @@ class Puppeteer:
     # -- Moving ------------------------------------------------------------------------------
 
     def _schedule(self) -> None:
-        """Wake for the next move, or let both motors coast if there is none."""
+        """Wake for the next move, or coast both motors if none."""
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -442,7 +385,7 @@ class Puppeteer:
         self._schedule()
 
     def _halt(self) -> None:
-        """Drop every planned move and let both motors coast, at once."""
+        """Drop all planned moves and coast both motors."""
         for handle in (self._timer, self._shut):
             if handle is not None:
                 handle.cancel()
@@ -469,11 +412,7 @@ async def exercise(
     repeats: int = 3,
     report: Callable[[str], None] = print,
 ) -> None:
-    """Move each motor on its own, slowly, so the wiring and directions can be checked.
-
-    ``lucy motors`` runs it, and so does setup mode's "Test motors" button, with settings
-    not saved yet.
-    """
+    """Run each motor alone to check wiring and direction (``lucy motors``, setup mode)."""
 
     async def run(motor: Motor, power: float, seconds: float, rest_s: float = 0.5) -> None:
         driver.drive(motor, power)

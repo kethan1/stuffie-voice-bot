@@ -1,9 +1,4 @@
-"""Turn model output into text that sounds right when spoken.
-
-The system prompt asks for plain spoken sentences, but models still slip in
-markdown, emoji, or links now and then. Anything a speech engine would read
-out literally ("asterisk asterisk") or mangle is removed here.
-"""
+"""Strip markdown, emoji and links that a speech engine would read out or mangle."""
 
 import re
 import unicodedata
@@ -19,7 +14,7 @@ _REPLACEMENTS = {"&": " and ", "@": " at ", "+": " plus ", "=": " equals "}
 
 
 def to_speakable(text: str) -> str:
-    """Return ``text`` cleaned for speech, or an empty string if nothing is left to say."""
+    """``text`` cleaned for speech, or "" if nothing is left to say."""
     text = _LINK.sub(r"\1", text)
     text = _URL.sub("", text)
     text = _HEADING.sub("", text)
@@ -34,8 +29,19 @@ def _speakable_char(ch: str) -> str:
     if ch in _REPLACEMENTS:
         return _REPLACEMENTS[ch]
     category = unicodedata.category(ch)
-    # So: emoji and pictographs. Cs/Co/Cn: surrogates, private use, unassigned.
-    # U+200D (zero-width joiner) and U+FE0F (variation selector) glue emoji together.
+    # So: emoji. Cs/Co/Cn: surrogates, private use, unassigned. ZWJ/VS16 glue emoji.
     if category in {"So", "Cs", "Co", "Cn"} or ch in _EMOJI_GLUE:
         return " "
     return ch
+
+
+# On-device requests (knock, volume) may open with filler words and are never questions.
+FILLER = r"^(?:(?:hey|hi|ok|okay|so|um+|uh+|lucy|goose)\s+)*"
+QUESTION = r"what|why|how|which|who|whose|when|where|is|are|was|were|does|do|did"
+
+
+def short_request(text: str, max_words: int) -> str:
+    """``text`` as plain lower-case words; "" if empty or longer than ``max_words``."""
+    # Speech-to-text writes "don\u2019t" for "don't".
+    words = re.sub(r"[^a-z0-9' ]+", " ", text.lower().replace("\u2019", "'")).split()
+    return " ".join(words) if len(words) <= max_words else ""

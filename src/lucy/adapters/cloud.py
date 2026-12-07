@@ -18,13 +18,10 @@ log = logging.getLogger(__name__)
 class WhisperTranscriber:
     """``POST /audio/transcriptions`` with ``whisper-large-v3-turbo``.
 
-    * Audio is sent as 16 kHz mono WAV: Whisper's native format, so the server
-      does no resampling, and there is no encoder cost on the Pi.
-    * ``language`` is pinned, which skips language detection (faster, and more
-      accurate on short, high-pitched children's utterances).
-    * ``verbose_json`` exposes each segment's ``no_speech_prob``, so segments
-      that Whisper itself thinks are not speech (its classic "Thank you." on
-      background noise) are dropped instead of being answered.
+    * 16 kHz mono WAV: Whisper's native format, no resampling or encoding cost.
+    * Pinned ``language`` skips detection: faster, and better on short child utterances.
+    * ``verbose_json`` gives ``no_speech_prob``, to drop non-speech segments (Whisper's
+      classic "Thank you." on background noise).
     """
 
     def __init__(
@@ -102,7 +99,7 @@ class StreamingChat:
             async for event in events:
                 for choice in event.get("choices") or ():
                     delta = choice.get("delta") or {}
-                    # Reasoning (if a model streams it) arrives in delta.reasoning; never speak it.
+                    # Streamed reasoning arrives in delta.reasoning; never speak it.
                     content = delta.get("content")
                     if content:
                         yield content
@@ -111,11 +108,9 @@ class StreamingChat:
 class FallbackChat:
     """Use a second model when the first is rate-limited or failing.
 
-    Groq's free-tier limits are per model, so falling back from gpt-oss-20b to
-    gpt-oss-120b effectively doubles the daily quota. Fallback only happens
-    before the first word is produced; a reply is never stitched from two
-    models. Being offline or having a bad API key is not something another
-    model can fix, so those errors are raised straight away.
+    * Groq's free-tier limits are per model, so a fallback doubles the daily quota.
+    * Only before the first word: a reply is never stitched from two models.
+    * Offline or bad-key errors are raised at once; another model can't fix them.
     """
 
     def __init__(self, primary: ChatModel, fallback: ChatModel) -> None:

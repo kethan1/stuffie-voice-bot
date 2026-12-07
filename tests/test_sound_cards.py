@@ -1,4 +1,4 @@
-"""Choosing Lucy's speaker and microphone from the sound cards that are plugged in."""
+"""Choosing the speaker and microphone from plugged-in cards."""
 
 import logging
 import os
@@ -33,7 +33,7 @@ def plug(
 
 @pytest.fixture
 def pi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Lucy's Pi after her speaker was swapped: HDMI, her microphone, and a new USB speaker."""
+    """The Pi after a speaker swap: HDMI, the mic, and a new USB speaker."""
     monkeypatch.delenv("LUCY_SPEAKER_CARD", raising=False)
     monkeypatch.delenv("LUCY_MICROPHONE_CARD", raising=False)
     monkeypatch.setattr(sound_cards, "_router", sound_cards._Router())
@@ -82,12 +82,12 @@ def test_the_speaker_is_never_the_microphone_or_hdmi(pi: Path) -> None:
     (pi / "card3" / "pcm0p").rename(pi / "card3" / "gone")  # the new speaker is unplugged too
     chosen = route("output", "LucySpeaker", root=pi)
     assert chosen.card is None
-    assert "LUCY_SPEAKER_CARD" not in os.environ  # asound.conf's own card, which is missing too
+    assert "LUCY_SPEAKER_CARD" not in os.environ  # falls back to asound.conf's card
     assert str(chosen) == "no speaker found: LucySpeaker and every USB speaker are unplugged"
 
 
 def test_without_a_usb_speaker_the_one_in_asound_conf_is_used(tmp_path: Path) -> None:
-    """A card that is not USB is reached through asound.conf's own card."""
+    """Non-USB cards are reached only via asound.conf's card."""
     plug(tmp_path, 0, "Headphones", usb=False)
     chosen = route("output", "", root=tmp_path)
     assert chosen.card is None

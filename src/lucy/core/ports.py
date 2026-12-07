@@ -1,11 +1,4 @@
-"""Ports: the interfaces the core depends on.
-
-The core (controller, pipeline, conversation) only ever talks to these
-protocols. Concrete adapters (Groq over HTTP, Piper, PortAudio, libgpiod, ...)
-live in :mod:`lucy.adapters` and are wired together in :mod:`lucy.app`. Tests
-substitute in-memory fakes, so the whole conversation flow is exercised
-without a network, a sound card, or a Raspberry Pi.
-"""
+"""Interfaces the core depends on; implemented in :mod:`lucy.adapters` and by test fakes."""
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
@@ -25,26 +18,16 @@ from lucy.core.types import (
 
 class SpeechToText(Protocol):
     async def transcribe(self, speech: Pcm) -> str:
-        """Return what was said (empty if nothing intelligible)."""
+        """Empty if nothing was intelligible."""
         ...
 
 
 class ChatModel(Protocol):
-    def stream(self, messages: Sequence[Message]) -> AsyncGenerator[str, None]:
-        """Stream the reply as text deltas, as soon as the model produces them."""
-        ...
+    def stream(self, messages: Sequence[Message]) -> AsyncGenerator[str, None]: ...
 
 
-class Moderator(Protocol):
-    async def assess(self, text: str) -> Assessment:
-        """Decide whether a child's message may be answered by the language model."""
-        ...
-
-
-class ReplyScreen(Protocol):
-    def screen(self, sentence: str) -> Assessment:
-        """Whether Lucy may say this sentence of her reply aloud, and if not, why not."""
-        ...
+class Screen(Protocol):
+    def screen(self, text: str) -> Assessment: ...
 
 
 class TextToSpeech(Protocol):
@@ -52,21 +35,15 @@ class TextToSpeech(Protocol):
     def sample_rate(self) -> int: ...
 
     def stream(self, text: str) -> AsyncGenerator[Pcm, None]:
-        """Render one sentence, yielding audio in order as soon as each part is ready.
-
-        Joined, the parts are the whole sentence. :func:`lucy.core.speech.render`
-        collects them into one clip.
-        """
+        """Render one sentence, yielding audio parts as soon as each is ready."""
         ...
 
 
 class Microphone(Protocol):
-    async def start(self) -> None:
-        """Open the capture device and start recording."""
-        ...
+    async def start(self) -> None: ...
 
     async def stop(self) -> Pcm:
-        """Stop recording, close the device, and return everything captured."""
+        """Stop, close the device, and return everything captured."""
         ...
 
 
@@ -74,50 +51,47 @@ class Speaker(Protocol):
     def enqueue(self, audio: Pcm) -> asyncio.Future[None]:
         """Queue audio for gapless playback.
 
-        The future resolves once the clip has been handed to the sound card.
-        Cancelling the future removes the clip if it has not started playing.
+        Resolves once handed to the sound card; cancelling drops the clip if not yet playing.
         """
         ...
 
     def stop(self) -> bool:
-        """Silence immediately and drop everything queued. True if anything was playing."""
+        """Silence now and drop the queue; True if anything was playing."""
         ...
 
     def set_volume(self, db: float) -> None:
-        """Play every clip queued from now on ``db`` decibels louder (quieter, below 0)."""
+        """Gain in dB for clips queued from now on (negative is quieter)."""
         ...
 
     async def close(self) -> None:
-        """Release the output device so the amplifier and sound card can idle."""
+        """Release the device so the amplifier can idle."""
         ...
 
 
 class PlaybackListener(Protocol):
-    """Told what the speaker plays, and when it is heard (see :mod:`lucy.core.motion`)."""
+    """Notified of playback timing (drives :mod:`lucy.core.motion`)."""
 
     def playing(self, audio: Pcm, at: float) -> None:
-        """``audio`` has started to play: its first sample is heard at loop time ``at``."""
+        """``audio``'s first sample is heard at loop time ``at``."""
         ...
 
     def stopped(self) -> None:
-        """Playback was cut short: nothing already reported will be heard any more."""
+        """Playback was cut short: nothing already reported will be heard."""
         ...
 
 
 class Motors(Protocol):
     def drive(self, motor: Motor, power: float) -> None:
-        """Run ``motor`` at ``power``, from -1 to 1: the sign picks the way, 0 lets it coast."""
+        """``power`` from -1 to 1; the sign picks the direction, 0 coasts."""
         ...
 
     def sleep(self) -> None:
-        """Let every motor coast, with the driver's outputs off."""
+        """Coast every motor with the driver's outputs off."""
         ...
 
 
 class Button(Protocol):
-    def events(self) -> AsyncIterator[ButtonEvent]:
-        """Debounced press/release events, for as long as the iterator is consumed."""
-        ...
+    def events(self) -> AsyncIterator[ButtonEvent]: ...
 
 
 class Indicator(Protocol):
@@ -128,32 +102,28 @@ class PowerControl(Protocol):
     async def apply(self, mode: PowerMode) -> None: ...
 
     async def restore(self) -> None:
-        """Put the system back the way it was before Lucy started."""
+        """Restore the system settings from before Lucy started."""
         ...
 
 
 class SetupStarter(Protocol):
-    """Starts setup mode (:mod:`lucy.setup`) when Lucy asks for it while she is awake."""
-
     @property
     def available(self) -> bool:
-        """False where asking cannot work (on a laptop, or without her systemd service)."""
+        """False off the Pi or without the systemd service."""
         ...
 
     async def start(self) -> bool:
-        """Ask for setup mode, and wait to be stopped for it. False if it did not start."""
+        """Request setup mode and wait to be stopped for it; False if it did not start."""
         ...
 
 
 class TurnLog(Protocol):
-    """Keeps what was said, turn by turn, for the grown-ups who look after Lucy."""
-
     def record(self, turn: TurnRecord) -> None:
-        """Write ``turn`` down. Returns at once: no reply ever waits for the SD card."""
+        """Returns at once: no reply ever waits for the SD card."""
         ...
 
 
 class Prewarmable(Protocol):
     def prewarm(self) -> None:
-        """Start getting ready (DNS, TCP, TLS) for a request that is about to come."""
+        """Start DNS/TCP/TLS setup for an imminent request."""
         ...

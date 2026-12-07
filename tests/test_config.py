@@ -1,4 +1,4 @@
-"""The config file: settings Lucy no longer has, in a file from an older Lucy."""
+"""Retired settings in an older config file."""
 
 import logging
 from pathlib import Path

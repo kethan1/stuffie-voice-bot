@@ -1,4 +1,4 @@
-"""What counts as asking for setup mode (after the knock: see tests/test_controller.py)."""
+"""What counts as asking for setup mode (the knock itself: tests/test_controller.py)."""
 
 import pytest
 

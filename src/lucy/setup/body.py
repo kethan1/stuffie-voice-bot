@@ -1,9 +1,7 @@
 """Lucy's voice, beak, and body in setup mode.
 
-Setup mode has no internet (the Wi-Fi is Lucy's own hotspot), so she speaks with her
-on-device voice, through her goose voice and with her honks, and her beak moves as she talks.
-The page's "Hear her" and "Test motors" buttons use the numbers on the page before they are
-saved, so a grown-up can try a loudness, a goose voice, or a beak power first.
+- The hotspot has no internet, so she uses the on-device voice.
+- "Hear her" and "Test motors" use the page's unsaved values, so they can be tried first.
 """
 
 import asyncio
@@ -31,12 +29,11 @@ class Body(Protocol):
     async def say(self, text: str) -> None: ...
 
     async def try_voice(self, *, volume: float, goose_voice: float, honk_volume: float) -> None:
-        """Say a sample sentence as she would with these (unsaved) settings."""
+        """Say a sample sentence with these unsaved settings."""
         ...
 
     async def try_motors(self, motion: MotionSettings) -> None:
-        """Move the beak and body with these (unsaved) settings. Raises ConfigError if there
-        are no working motors."""
+        """Move with these unsaved settings. Raises ConfigError if no motors work."""
         ...
 
 
@@ -50,7 +47,7 @@ class LucysBody:
         self._lock = asyncio.Lock()  # one sound or movement at a time
 
     async def open(self) -> None:
-        """Load the voice (a few seconds on a Pi) and claim the motors, if she has them."""
+        """Load the voice (slow on a Pi) and claim the motors, if enabled."""
         config = self._config
         self._piper = piper = await asyncio.to_thread(load_on_device_voice, config)
         self._stack.callback(piper.close)
@@ -78,7 +75,7 @@ class LucysBody:
     async def try_motors(self, motion: MotionSettings) -> None:
         async with self._lock:
             if self._motors is None:
-                await self._open_motors()  # turned on just now, on the page
+                await self._open_motors()  # enabled on the page since open()
             assert self._motors is not None
             await exercise(self._motors, motion, repeats=2, report=log.info)
 
@@ -94,8 +91,7 @@ class LucysBody:
     ) -> None:
         if self._piper is None or self._speaker is None:
             raise LucyError("Lucy's voice is not loaded")
-        # At the pace this goose voice needs and the loudness asked for, which may not be
-        # the saved ones. (Honks are added afterwards, at their own loudness.)
+        # Built from the requested (maybe unsaved) values, not the config's.
         levelled = LevelledVoice(self._piper.slowed(pitch_ratio(goose_voice)), volume=volume)
         voice = as_goose(levelled, goose_voice=goose_voice, honk_volume=honk_volume)
         async with self._lock:
@@ -105,7 +101,7 @@ class LucysBody:
 
 
 class SilentBody:
-    """For when Lucy's voice cannot load: setup mode still works, without her talking."""
+    """Used when the voice cannot load: setup mode still works, silently."""
 
     async def say(self, text: str) -> None:
         log.info("(Lucy would say) %s", text)

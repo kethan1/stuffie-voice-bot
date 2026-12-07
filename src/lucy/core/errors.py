@@ -1,19 +1,18 @@
-"""Domain errors.
+"""Domain errors; adapters translate library failures into these."""
 
-Adapters translate library-specific failures (httpx, PortAudio, libgpiod, ...)
-into these types so the core can decide what Lucy should *say* without knowing
-which library broke.
-"""
+import math
+import time
+from collections.abc import Callable
 
 from lucy.core.types import Concern
 
 
 class LucyError(Exception):
-    """Base class for every error Lucy knows how to explain."""
+    """Base for every error Lucy knows how to explain."""
 
 
 class ConfigError(LucyError):
-    """The configuration file or environment is invalid."""
+    """Invalid configuration file or environment."""
 
 
 class AudioDeviceError(LucyError):
@@ -25,11 +24,11 @@ class ServiceError(LucyError):
 
 
 class ServiceUnreachable(ServiceError):
-    """The network or the service host could not be reached at all."""
+    """The network or service host could not be reached."""
 
 
 class AuthenticationError(ServiceError):
-    """The service rejected our credentials (missing, wrong, or revoked API key)."""
+    """Missing, wrong, or revoked API key."""
 
 
 class RateLimited(ServiceError):
@@ -41,10 +40,9 @@ class RateLimited(ServiceError):
 
 
 class ContentRefused(ServiceError):
-    """A content screen refused the text. Retrying it unchanged cannot help.
+    """A content screen refused the text; retrying cannot help.
 
-    ``concern`` says why, so Lucy can answer to match: a service's own screen does not say,
-    and is treated as an off-limits topic. ``reasons`` names what Lucy's own screen matched.
+    A service's own screen gives no reason, so ``concern`` defaults to OFF_LIMITS.
     """
 
     def __init__(
@@ -56,3 +54,31 @@ class ContentRefused(ServiceError):
         super().__init__(message)
         self.concern = concern
         self.reasons = reasons
+
+
+class Backoff:
+    """How long to leave a failing service alone, and whether it was failing."""
+
+    def __init__(self, rest_s: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self._rest_s = rest_s
+        self._clock = clock
+        self._until = -math.inf
+        self.failing = False
+
+    @property
+    def resting(self) -> bool:
+        return self._clock() < self._until
+
+    def failed(self, error: Exception, rest_s: float | None = None) -> float:
+        """Start resting (at least as long as a rate limit asks); returns the seconds."""
+        rest = self._rest_s if rest_s is None else rest_s
+        if isinstance(error, RateLimited) and error.retry_after_s:
+            rest = max(rest, error.retry_after_s)
+        self._until = self._clock() + rest
+        self.failing = True
+        return rest
+
+    def succeeded(self) -> bool:
+        """True if this ends a run of failures."""
+        recovered, self.failing = self.failing, False
+        return recovered

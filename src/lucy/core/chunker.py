@@ -1,22 +1,9 @@
 """Split a streaming LLM reply into speakable chunks.
 
-Each sentence is handed to the speech synthesizer as soon as it is complete:
-
-* chunks end at sentence boundaries, because a voice gives a whole sentence
-  its natural intonation, and a sentence synthesised in pieces sounds stitched
-  together;
-* optionally (``first_clause_min_words``), the first chunk may end at a clause
-  boundary (",", ";", ":", a dash) once it holds that many words. A slow
-  on-device voice then starts sooner. A streaming cloud voice does not need
-  this, since its first audio arrives within a fraction of a second anyway;
-* an unusually long run without punctuation is force-split so one sentence can
-  never hold the speaker hostage.
-
-Boundaries are only confirmed once the *next* character has arrived (or the
-stream ends), so "3.14" and "Dr. Seuss" are not split. After a single letter,
-they wait for the next word too: a run of single letters ("J. K. Rowling", or a
-word spelled out as "S. H. I. T.") stays in one chunk, so the reply screen sees
-the word it spells.
+Chunks end at sentence boundaries (whole sentences get natural intonation); optionally
+the first may end at a clause; overlong runs are force-split. A boundary is confirmed
+only once the next character arrives, so "3.14" and "Dr. Seuss" stay whole, and runs of
+single letters ("S. H. I. T.") stay in one chunk so the reply screen sees the word.
 """
 
 import re
@@ -63,12 +50,12 @@ class SentenceChunker:
         ends_sentence = cut is not None
         if cut is None and self._emitted == 0 and self._first_clause_min_words > 0:
             cut = self._clause_cut(self._first_clause_min_words)
-        if cut is None and _word_count(self._buffer) > self._max_words:
+        if cut is None and len(self._buffer.split()) > self._max_words:
             cut = self._clause_cut(1) or _word_cut(self._buffer, self._max_words)
         if cut is None:
             return None
         text, self._buffer = self._buffer[:cut].strip(), self._buffer[cut:].lstrip()
-        if not text:  # the boundary was blank lines; the buffer shrank, so look again
+        if not text:  # the boundary was blank lines; look again
             return self._next_chunk()
         self._emitted += 1
         return Chunk(text, ends_sentence)
@@ -80,7 +67,7 @@ class SentenceChunker:
             if _SINGLE_LETTER.search(self._buffer, 0, match.start()):
                 following = self._buffer[match.end() :].lstrip()
                 if len(following) < 2:
-                    return None  # not yet known whether another single letter follows
+                    return None  # wait: another single letter may follow
                 if following[0].isalpha() and not following[1].isalpha():
                     continue  # "S. H. ...": the run of letters goes on
             return match.end()
@@ -88,7 +75,7 @@ class SentenceChunker:
 
     def _clause_cut(self, min_words: int) -> int | None:
         for match in _CLAUSE_END.finditer(self._buffer):
-            if _word_count(self._buffer[: match.start()]) >= min_words:
+            if len(self._buffer[: match.start()].split()) >= min_words:
                 return match.end()
         return None
 
@@ -97,13 +84,8 @@ def _is_abbreviation(text: str, dot: int) -> bool:
     if text[dot] != ".":
         return False
     word = text[:dot].rsplit(maxsplit=1)[-1] if text[:dot].strip() else ""
-    # Single letters are not abbreviations: "geese fly in a V. Then..." ends a sentence (see
-    # _sentence_cut for a run of them).
+    # Single letters are not abbreviations: "fly in a V. Then" ends a sentence.
     return word.lower().lstrip("(\"'") in _ABBREVIATIONS
-
-
-def _word_count(text: str) -> int:
-    return len(text.split())
 
 
 def _word_cut(text: str, words: int) -> int:

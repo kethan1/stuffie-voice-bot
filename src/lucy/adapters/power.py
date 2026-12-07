@@ -1,23 +1,10 @@
-"""System power profiles: trade latency for battery life depending on what Lucy is doing.
+"""Power profiles trading latency for battery (a Pi 4 can't suspend).
 
-A Raspberry Pi 4 cannot suspend, so savings come from tuning what is running:
-
-CPU frequency governor
-    ACTIVE uses ``performance``: the cores sit at full clock while Whisper's
-    reply is parsed and Piper synthesises, so there is no ramp-up delay.
-    STANDBY uses ``ondemand`` (the Raspberry Pi OS default). DORMANT uses
-    ``powersave``, which pins the lowest clock (and voltage) while nobody is
-    talking.
-
-Wi-Fi power saving
-    With power save on, the access point buffers packets until the radio's
-    next scheduled wake-up, which adds roughly 100-300 ms of jitter to every
-    round trip. It is switched off while a conversation is active and back on
-    when Lucy goes dormant.
-
-Each knob degrades gracefully. If the service lacks permission (the unit's
-``ExecStartPre`` grants the governor files and ``AmbientCapabilities`` grants
-``iw``), the knob logs once and disables itself, and Lucy keeps working.
+* CPU governor: ACTIVE ``performance`` (no ramp-up), STANDBY ``ondemand`` (Pi OS default),
+  DORMANT ``powersave`` (lowest clock and voltage).
+* Wi-Fi power save adds ~100-300 ms jitter per round trip; off in conversation, on when dormant.
+* A knob lacking permission (granted by the unit's ``ExecStartPre`` and
+  ``AmbientCapabilities``) logs once and disables itself.
 """
 
 import asyncio
@@ -43,7 +30,7 @@ class PowerKnob(Protocol):
 
 
 class PowerManager:
-    """Applies a power mode to every knob, in order, skipping repeats."""
+    """Applies a mode to every knob in order, skipping repeats."""
 
     def __init__(self, knobs: Sequence[PowerKnob]) -> None:
         self._knobs = list(knobs)
@@ -85,15 +72,12 @@ class CpuGovernor:
     async def apply(self, mode: PowerMode) -> None:
         governor = self._governors.get(mode)
         if governor:
-            self._write(governor)
+            # sysfs writes take microseconds: fine inline on the event loop.
+            for path in self._files:
+                path.write_text(governor)
 
     async def restore(self) -> None:
         for path, governor in self._original.items():
-            path.write_text(governor)
-
-    def _write(self, governor: str) -> None:
-        # sysfs writes are a few microseconds, so they run inline on the event loop.
-        for path in self._files:
             path.write_text(governor)
 
 
@@ -110,21 +94,16 @@ class WifiPowerSave:
 
     async def apply(self, mode: PowerMode) -> None:
         if self._original is None:
-            self._original = await self._current()
-        await self._set("on" if mode is PowerMode.DORMANT else "off")
+            output = await self._run("get", "power_save")
+            self._original = "on" if output.strip().lower().endswith("on") else "off"
+        await self._run("set", "power_save", "on" if mode is PowerMode.DORMANT else "off")
 
     async def restore(self) -> None:
         if self._original is not None:
-            await self._set(self._original)
+            await self._run("set", "power_save", self._original)
 
-    async def _current(self) -> str:
-        output = await self._iw_run("dev", self._interface, "get", "power_save")
-        return "on" if output.strip().lower().endswith("on") else "off"
-
-    async def _set(self, state: str) -> None:
-        await self._iw_run("dev", self._interface, "set", "power_save", state)
-
-    async def _iw_run(self, *args: str) -> str:
+    async def _run(self, *args: str) -> str:
+        args = ("dev", self._interface, *args)
         process = await asyncio.create_subprocess_exec(
             self._iw,
             *args,

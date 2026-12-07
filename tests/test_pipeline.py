@@ -11,7 +11,7 @@ from lucy.core.errors import ContentRefused, RateLimited, ServiceError, ServiceU
 from lucy.core.metrics import TurnTimer
 from lucy.core.notes import NoteTaker
 from lucy.core.phrases import Phrase, PhraseBook
-from lucy.core.pipeline import SCREENED, TurnPipeline, TurnSettings, phrase_for
+from lucy.core.pipeline import SCREENED, TurnPipeline, TurnSettings, phrase_for, screened_phrase
 from lucy.core.safety import NoteScreen, ReplyFilter, SafetyScreen
 from lucy.core.types import Concern, Outcome, Role, Status
 from lucy.core.volume import Volume, VolumeSettings
@@ -43,6 +43,7 @@ class Rig:
         opening_honk_chance: float = 0.0,
         note_chat: FakeChat | None = None,
         logbook: FakeLogbook | None = None,
+        rng: random.Random | None = None,
     ) -> None:
         self.stt = stt or FakeSTT()
         self.chat = chat or FakeChat()
@@ -60,7 +61,7 @@ class Rig:
             stt=self.stt,
             chat=self.chat,
             tts=self.tts,
-            moderator=SafetyScreen(),
+            input_screen=SafetyScreen(),
             reply_screen=ReplyFilter(),
             speaker=self.speaker,
             indicator=self.indicator,
@@ -71,13 +72,13 @@ class Rig:
                 sentence_pause_s=0.0,
                 clause_pause_s=0.0,
                 log_transcripts=log_transcripts,
-                opening_honk_chance=opening_honk_chance,  # off, except to test her own honks
+                opening_honk_chance=opening_honk_chance,
             ),
             volume=Volume(self.speaker, volume or VolumeSettings()),
             setup=self.setup,
             notes=self.notes,
             logbook=self.logbook,
-            rng=random.Random(7),
+            rng=rng or random.Random(7),
         )
         self.timer = TurnTimer()
 
@@ -115,7 +116,7 @@ async def test_pauses_follow_each_sentence() -> None:
 
 
 class RefusingTTS(FakeTTS):
-    """The cloud voice's content screen refuses any sentence mentioning ``word``."""
+    """Refuses, like a cloud content screen, any sentence mentioning ``word``."""
 
     def __init__(self, word: str) -> None:
         super().__init__()
@@ -134,7 +135,7 @@ async def test_a_refused_sentence_ends_the_reply_and_changes_the_subject() -> No
     await rig.respond()
     assert "Neat?" not in rig.tts.texts  # nothing after the refused sentence
     assert rig.spoken_phrase(Phrase.CHANGE_SUBJECT)
-    assert phrase_for(ContentRefused("refused")) is Phrase.CHANGE_SUBJECT
+    assert screened_phrase(ContentRefused("refused").concern) is Phrase.CHANGE_SUBJECT
 
 
 async def test_a_blocked_word_ends_the_reply_before_any_voice_hears_it() -> None:
@@ -144,7 +145,7 @@ async def test_a_blocked_word_ends_the_reply_before_any_voice_hears_it() -> None
     assert rig.tts.texts[0] == "Sure!"
     assert not any("S H I T" in text or text == "Neat?" for text in rig.tts.texts)
     assert rig.spoken_phrase(Phrase.CHANGE_SUBJECT)
-    # The model sees that Lucy changed the subject, not the question that led to the swear.
+    # Memory keeps the stand-in, not the question that led to the swear.
     asked, answered = rig.conversation.prompt("s", "next")[1:3]
     assert asked.content == SCREENED
     assert answered.content in LUCY.lines[Phrase.CHANGE_SUBJECT]
@@ -215,9 +216,9 @@ async def test_empty_transcript_asks_again() -> None:
 async def test_screened_messages_are_answered_locally(said: str, phrase: Phrase) -> None:
     rig = Rig(stt=FakeSTT(text=said))
     await rig.respond()
-    assert rig.chat.calls == []  # never forwarded to the language model
+    assert rig.chat.calls == []
     assert rig.spoken_phrase(phrase)
-    # The next turn knows what Lucy said, but the child's words never leave the Pi.
+    # The next turn sees Lucy's line but never the child's words.
     messages = rig.conversation.prompt("system", "yes!")
     assert [m.role for m in messages] == [Role.SYSTEM, Role.USER, Role.ASSISTANT, Role.USER]
     assert messages[1].content == SCREENED
@@ -242,7 +243,7 @@ async def test_a_reply_that_turns_serious_points_to_a_grown_up() -> None:
     assert rig.tts.texts[0] == "Okay!"
     assert not any("secret" in text for text in rig.tts.texts[1:-1])
     assert rig.spoken_phrase(Phrase.TELL_A_GROWN_UP)
-    assert phrase_for(ContentRefused("screened", Concern.UNSAFE)) is Phrase.NOT_SAFE
+    assert screened_phrase(Concern.UNSAFE) is Phrase.NOT_SAFE
 
 
 @pytest.mark.parametrize(
@@ -258,7 +259,6 @@ async def test_failures_are_explained(error: Exception, phrase: Phrase) -> None:
     rig = Rig(chat=FakeChat(error=error))
     await rig.respond()
     assert rig.spoken_phrase(phrase)
-    assert rig.indicator.current is Status.ERROR
     assert phrase_for(error) is phrase
 
 
@@ -290,8 +290,6 @@ async def test_barge_in_cancels_cleanly_and_keeps_partial_reply() -> None:
 
 
 class TestNotes:
-    """What leaves Lucy's short-term memory is folded into notes, between turns."""
-
     async def test_what_left_short_term_memory_reaches_the_model_as_notes(self) -> None:
         rig = Rig(note_chat=FakeChat(["Sam likes geese."]))
         assert rig.note_chat is not None
@@ -305,19 +303,19 @@ class TestNotes:
         await rig.respond()
         system, *rest = rig.chat.calls[-1]
         assert system.role is Role.SYSTEM
-        assert system.content.startswith(LUCY.system_prompt)  # her instructions, unchanged
+        assert system.content.startswith(LUCY.system_prompt)
         assert system.content.endswith("Sam likes geese.")
         assert not any("my name is Sam" in message.content for message in rest)
-        assert len(rest) == 2 * 2 + 1  # the two latest exchanges word for word, and the question
+        assert len(rest) == 2 * 2 + 1  # the two latest exchanges, then the question
 
     async def test_a_reply_never_waits_for_the_notes(self) -> None:
         notes = GatedChat(["Sam likes geese."])
         rig = Rig(note_chat=notes)
-        for _ in range(5):  # the fifth turn starts while the notes are still being written
+        for _ in range(5):  # the fifth turn starts while the notes are being written
             await rig.respond()
         assert len(notes.calls) == 1
         assert rig.conversation.notes == ""
-        assert len(rig.chat.calls[-1]) == 1 + 2 * 4 + 1  # sent every exchange she still holds
+        assert len(rig.chat.calls[-1]) == 1 + 2 * 4 + 1  # every exchange still held
         notes.opened.set()
         await until(lambda: rig.conversation.notes == "Sam likes geese.")
         assert len(rig.conversation) == 3  # the two the notes cover are gone; the fifth is not
@@ -351,8 +349,6 @@ class TestNotes:
 
 
 class TestLogbook:
-    """Every turn in which Lucy heard words is written down for grown-ups, however it ended."""
-
     async def test_an_answer_is_written_down_as_it_was_said(self) -> None:
         rig = Rig()
         await rig.respond()
@@ -370,8 +366,8 @@ class TestLogbook:
         assert turn.said in LUCY.lines[Phrase.TELL_A_GROWN_UP]
         assert (turn.outcome, turn.concern) == (Outcome.SCREENED, Concern.NEEDS_GROWN_UP)
         assert turn.reasons == ("being-hurt",)
-        assert rig.chat.calls == []  # and still never sent to the model,
-        assert rig.conversation.prompt("s", "next")[1].content == SCREENED  # nor remembered
+        assert rig.chat.calls == []
+        assert rig.conversation.prompt("s", "next")[1].content == SCREENED
 
     async def test_a_screened_turn_is_written_down_even_if_its_line_is_interrupted(self) -> None:
         rig = Rig(stt=FakeSTT("my brother hits me"))
@@ -442,7 +438,7 @@ class TestLogbook:
         rig = Rig()
         await rig.respond()
         await rig.respond()
-        rig.conversation.clear()  # five quiet minutes: the next child starts fresh
+        rig.conversation.clear()  # as after the quiet-period timeout
         await rig.respond()
         assert [turn.conversation for turn in rig.logbook.turns] == [0, 0, 1]
 
@@ -454,7 +450,7 @@ class TestLogbook:
             await rig.respond()
         assert rig.tts.texts == ["Honk!", "The sky is blue because of sunlight.", "Neat?"]
         assert "could not write the turn in the logbook" in caplog.text
-        assert "why is the sky blue" not in caplog.text  # still no words in the journal
+        assert "why is the sky blue" not in caplog.text  # privacy: no words in the journal
 
 
 class TestVolumeRequests:
@@ -489,8 +485,6 @@ class TestVolumeRequests:
 
 
 class TestSetupByVoice:
-    """After the knock (two taps, then the squeeze), "enter setup mode" starts setup mode."""
-
     async def test_the_knock_and_the_words_start_setup_mode(self) -> None:
         setup = FakeSetup()
         rig = Rig(stt=FakeSTT("Enter into setup mode."), setup=setup)
@@ -529,7 +523,6 @@ class TestSetupByVoice:
         await rig.respond(knocked=True)
         assert setup.asked == 1
         assert rig.tts.texts == [*LUCY.lines[Phrase.SETUP], *LUCY.lines[Phrase.NO_SETUP]]
-        assert rig.indicator.current is Status.ERROR
 
     async def test_the_safety_screen_comes_first(self) -> None:
         setup = FakeSetup()
@@ -573,16 +566,14 @@ class TestOpeningHonks:
     async def test_about_as_often_as_the_chance_says(self) -> None:
         honked = 0
         for seed in range(200):
-            rig = Rig(chat=FakeChat(["Geese fly in a V."]), opening_honk_chance=0.5)
-            rig.pipeline._rng = random.Random(seed)
+            chat = FakeChat(["Geese fly in a V."])
+            rig = Rig(chat=chat, opening_honk_chance=0.5, rng=random.Random(seed))
             await rig.respond()
             honked += rig.tts.texts[0].startswith("Honk")
         assert 70 < honked < 130
 
 
 class TestMoves:
-    """A move the model writes as a stage direction (lucy.core.moves)."""
-
     async def test_a_move_reaches_her_voice_where_it_stands_among_her_words(self) -> None:
         chat = FakeChat(["*bobs up ", "and down* Honk! ", "Bobbing is a goose specialty."])
         rig = Rig(chat=chat)
@@ -594,7 +585,7 @@ class TestMoves:
         await rig.respond()
         said = "Watch this! *dance* Honk honk!"
         assert rig.conversation.prompt("", "next")[2].content == said
-        assert rig.logbook.turns[0].said == said  # and so do the grown-ups
+        assert rig.logbook.turns[0].said == said
 
     async def test_a_move_with_no_words_is_still_an_answer(self) -> None:
         rig = Rig(chat=FakeChat(["*dance*"]))

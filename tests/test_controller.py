@@ -52,7 +52,7 @@ class Rig:
         )
 
     async def turn(self, held: float = 1.0, *, after: float = 0.0) -> None:
-        """Squeeze the wing for ``held`` seconds, ``after`` seconds after it was last let go."""
+        """Hold for ``held`` seconds, starting ``after`` seconds after the last release."""
         self.button.press(at=self.button.now + after)
         await until(lambda: self.mic.recording_now)
         self.button.release(after=held)
@@ -73,7 +73,7 @@ async def rig() -> AsyncIterator[Rig]:
 
 
 async def start(rig: Rig) -> asyncio.Task[None]:
-    """Wake Lucy, and wait for her greeting to be over."""
+    """Run the controller and wait out the greeting."""
     task = asyncio.create_task(rig.controller.run(rig.button))
     await until(lambda: rig.responder.said == [Phrase.GREETING] and not rig.controller.busy)
     rig.responder.said.clear()
@@ -128,14 +128,11 @@ async def test_the_hint_gives_way_to_a_squeeze_right_after_the_tap() -> None:
 
 
 class TestKnock:
-    """Two taps, then the squeeze: the turn that follows may ask for setup mode."""
-
-    # A long gap in real time, so no hint starts while a test is still tapping.
+    # Long enough that no hint starts while a test is still tapping.
     SETTINGS = replace(SETTINGS, tap_gap_s=0.5)
 
     async def knocks(self, *gestures: tuple[str, float], talking: bool = False) -> list[bool]:
-        """Whether each squeeze was a knock, after these ("tap" or "hold", seconds since
-        the wing was last let go)."""
+        """Knock flag per hold; gestures are ("tap" or "hold", seconds since last release)."""
         rig = Rig(self.SETTINGS, respond_s=5.0 if talking else 0.0)
         task = await start(rig)
         if talking:
@@ -226,8 +223,8 @@ async def test_dozes_then_forgets() -> None:
 
 
 async def test_quiet_ends_a_conversation_even_if_nothing_of_it_is_remembered() -> None:
-    # Her logbook numbers conversations by this, and an interrupted safety line (say) is
-    # written there without being remembered: the next child must not share its number.
+    # The logbook numbers conversations by era; a logged but unremembered turn (e.g. an
+    # interrupted safety line) must not share the next child's number.
     rig = Rig(replace(SETTINGS, awake_s=0.05, forget_after_s=0.1))
     task = await start(rig)
     assert rig.conversation.era == 0

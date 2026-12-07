@@ -1,26 +1,18 @@
-"""Which sound card is Lucy's speaker, and which her microphone: looked up as each one opens.
+"""Pick the speaker and microphone cards, just before each stream opens.
 
-Lucy plays and records through ALSA's default device, which ``/etc/asound.conf`` (from
-``deploy/alsa/asound.conf``) splits between a playback card and a capture card. It names
-them through two environment variables, read by libasound each time a stream is opened::
+``/etc/asound.conf`` (``deploy/alsa/asound.conf``) reads the card from an env var each time
+libasound opens a stream::
 
     card { @func getenv vars [ LUCY_SPEAKER_CARD ] default "LucySpeaker" }
 
-Just before a stream opens, :func:`route` finds the card it should use and sets that
-variable, so a speaker that is swapped for another, plugged into another port, or numbered
-differently after a reconnect is used without a restart or a new ``asound.conf``:
+:func:`route` sets that var, so a swapped, moved or renumbered speaker works without a restart:
 
-1. The card the configuration names (``audio.speaker_card``, ``audio.microphone_card``,
-   which the installer writes), if it is plugged in.
-2. Otherwise a USB card that can play (or record), one that does only that first (so a
-   headset's speaker is not chosen over a plain speaker), then the lowest-numbered.
-3. Otherwise nothing: the variable is cleared and ``asound.conf``'s own card is used. When
-   that is missing too, the stream fails, with an error that says no speaker was found.
+1. The configured card (``audio.speaker_card`` / ``audio.microphone_card``), if plugged in.
+2. Else a USB card for that direction, single-purpose first (speaker over headset), then
+   lowest number. Onboard HDMI/jack are never picked: always present, they'd hide a gone speaker.
+3. Else the var is cleared and ``asound.conf``'s default is used.
 
-The onboard outputs (HDMI and the headphone jack) are never chosen in step 2: they are
-always present, so choosing one would play to nothing and hide that the speaker is gone.
-
-Cards are read from ``/proc/asound``, the way ``aplay -l`` lists them.
+Cards come from ``/proc/asound``, as ``aplay -l`` lists them.
 """
 
 import logging
@@ -43,7 +35,7 @@ _NAMES: dict[Kind, str] = {"output": "speaker", "input": "microphone"}
 class Card:
     number: int
     id: str
-    """ALSA's id for the card: the name in brackets in ``aplay -l``."""
+    """ALSA id: the bracketed name in ``aplay -l``."""
     usb: bool
     playback: bool
     capture: bool
@@ -52,7 +44,7 @@ class Card:
         return self.playback if kind == "output" else self.capture
 
     def only(self, kind: Kind) -> bool:
-        """True if the card does just this (a plain speaker, not a headset)."""
+        """True for a single-purpose card (a plain speaker, not a headset)."""
         return self.can(kind) and not (self.capture if kind == "output" else self.playback)
 
     def __str__(self) -> str:
@@ -65,13 +57,13 @@ class Route:
 
     kind: Kind
     card: Card | None
-    """None: no card was found, and ``asound.conf``'s own card is used."""
+    """None: no card found; ``asound.conf``'s default is used."""
     wanted: str
-    """The card the configuration names ("" for none)."""
+    """The configured card ("" for none)."""
 
     @property
     def stand_in(self) -> bool:
-        """True if a card other than the configured one is used, because that one is gone."""
+        """True if another card stands in for the unplugged configured one."""
         return bool(self.wanted) and self.card is not None and self.card.id != self.wanted
 
     def __str__(self) -> str:
@@ -86,7 +78,7 @@ class Route:
 
 
 def cards(root: Path | None = None) -> list[Card]:
-    """The sound cards plugged in now, in ALSA's order."""
+    """Sound cards plugged in now, in ALSA's order."""
     found = []
     try:
         folders = list((root or PROC_ASOUND).glob("card[0-9]*"))
@@ -111,7 +103,7 @@ def cards(root: Path | None = None) -> list[Card]:
 
 
 def choose(kind: Kind, wanted: str, found: list[Card]) -> Card | None:
-    """The card to use for ``kind``: the one named ``wanted``, or else the best USB card."""
+    """``wanted`` if present, else the best USB card for ``kind``."""
     for card in found:
         if wanted and card.id == wanted and card.can(kind):
             return card
@@ -130,7 +122,7 @@ class _Router:
             route = Route(kind, choose(kind, wanted, cards(root)), wanted)
             variable = VARIABLES[kind]
             value = route.card.id if route.card is not None else None
-            if os.environ.get(variable) != value:  # setenv is rare: only when the card changes
+            if os.environ.get(variable) != value:  # setenv only when the card changes
                 if value is None:
                     os.environ.pop(variable, None)
                 else:
@@ -148,12 +140,12 @@ _router = _Router()
 
 
 def route(kind: Kind, wanted: str = "", *, root: Path | None = None) -> Route:
-    """Point ALSA's default ``kind`` device at the card to use now, and say which it is."""
+    """Point ALSA's default ``kind`` device at the card to use now, and log changes."""
     return _router.route(kind, wanted.strip(), root)
 
 
 def user(route: Route, *, root: Path | None = None) -> int | None:
-    """The process using the routed card's first stream of that kind, if one is (Lucy, often)."""
+    """PID using the routed card's first stream of that kind, if any."""
     if route.card is None:
         return None
     letter = "p" if route.kind == "output" else "c"

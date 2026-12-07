@@ -76,7 +76,7 @@ class FakeChat:
 
 
 class GatedChat(FakeChat):
-    """Starts each reply only once ``opened`` is set: a model that takes its time."""
+    """Starts each reply only once ``opened`` is set."""
 
     def __init__(self, deltas: Sequence[str]) -> None:
         super().__init__(deltas)
@@ -130,7 +130,6 @@ class FakeSpeaker:
         self.seconds_per_clip = seconds_per_clip
         self.played: list[Pcm] = []
         self.queued: list[tuple[Pcm, asyncio.Future[None]]] = []
-        self.opened = 0
         self.closed = 0
         self.volume_db = 0.0
         self._worker: asyncio.Task[None] | None = None
@@ -164,9 +163,6 @@ class FakeSpeaker:
             future.cancel()
         self.queued.clear()
         return bool(pending)
-
-    async def open(self) -> None:
-        self.opened += 1
 
     async def close(self) -> None:
         self.closed += 1
@@ -213,7 +209,7 @@ class FakePower:
 
 
 class FakeMotors:
-    """Records every motor command with the event-loop time it was given."""
+    """Records every motor command with its event-loop time."""
 
     def __init__(self) -> None:
         self.moves: list[tuple[float, Motor, float]] = []
@@ -282,7 +278,7 @@ class FakeResponder:
             self.cancelled += 1
             raise
 
-    async def say(self, phrase: Phrase, *, status: Status = Status.SPEAKING) -> None:
+    async def say(self, phrase: Phrase) -> None:
         self.said.append(phrase)
         try:
             await asyncio.sleep(self.say_s)
@@ -292,8 +288,6 @@ class FakeResponder:
 
 
 class FakeLogbook:
-    """Keeps every turn it is given (lucy.adapters.logbook.Logbook writes them to a file)."""
-
     def __init__(self, error: Exception | None = None) -> None:
         self.turns: list[TurnRecord] = []
         self.error = error
@@ -305,8 +299,6 @@ class FakeLogbook:
 
 
 class FakeSetup:
-    """Stands in for setup mode as Lucy asks for it (lucy.setup.handover.SetupHandover)."""
-
     def __init__(self, *, available: bool = True, starts: bool = True) -> None:
         self.available = available
         self.starts = starts
@@ -329,14 +321,14 @@ def make_pipeline(
     setup: SetupStarter | None = None,
     settings: TurnSettings | None = None,
 ) -> TurnPipeline:
-    """A real turn pipeline with Lucy's real screens and lines, and fakes for the rest."""
+    """A real pipeline with Lucy's real screens and lines; fakes for the rest."""
     conversation = conversation or Conversation(4)
     speaker = speaker or FakeSpeaker()
     return TurnPipeline(
         stt=stt,
         chat=chat,
         tts=tts,
-        moderator=SafetyScreen(),
+        input_screen=SafetyScreen(),
         reply_screen=ReplyFilter(),
         speaker=speaker,
         indicator=indicator or FakeIndicator(),

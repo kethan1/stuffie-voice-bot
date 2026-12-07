@@ -2,16 +2,18 @@
 
 import asyncio
 import dataclasses
+import math
 import os
 import re
 import socket
 import stat
 import typing
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
 import httpx
 import pytest
+from aiohttp import web
 
 from lucy.adapters.logbook import Logbook
 from lucy.config import Config, ConfigError, load_config
@@ -30,9 +32,7 @@ from lucy.setup.handover import (
     request_setup,
 )
 from lucy.setup.hotspot import Hotspot, card_html, load_hotspot, new_hotspot
-from lucy.setup.http import Request as HttpRequest
-from lucy.setup.http import Response as HttpResponse
-from lucy.setup.http import read_request, start_server
+from lucy.setup.http import html, read_form, start_server
 from lucy.setup.mode import SetupMode, speakable_network, start_if_offline
 from lucy.setup.network import (
     HOTSPOT_UUID,
@@ -50,7 +50,7 @@ from lucy.setup.network import (
     security_of,
     split_terse,
 )
-from lucy.setup.settings import FIELD, SECTION, SettingsStore, parse_section
+from lucy.setup.settings import SECTION, SECTIONS, SettingsStore, parse_section
 from tests.fakes import (
     FakeButton,
     FakeChat,
@@ -70,7 +70,7 @@ HOTSPOT = Hotspot("Lucy-Setup-4821", "abcd-efgh-jkmn", address="127.0.0.1")
 
 
 def read(path: Path) -> str:
-    """Small files, read from async tests (blocking briefly is fine in a test)."""
+    """Blocking read from async tests; fine for small files."""
     return path.read_text()
 
 
@@ -86,7 +86,7 @@ def keyfiles(directory: Path) -> list[Path]:
 
 
 class FakeNmcli:
-    """Answers nmcli and nm-online like NetworkManager would, and records every command."""
+    """Answers nmcli and nm-online like NetworkManager, recording every command."""
 
     def __init__(self, answers: dict[str, Completed] | None = None) -> None:
         self.calls: list[list[str]] = []
@@ -248,8 +248,8 @@ class TestNetworkManager:
     async def test_joining_keeps_the_network_and_drops_older_copies(self, tmp_path: Path) -> None:
         nmcli = FakeNmcli()
         manager = self.manager(tmp_path, nmcli)
-        result = await manager.join(WifiLogin("School Wi-Fi", Security.PERSONAL, "s3cret-pass"))
-        assert result.ok
+        login = WifiLogin("School Wi-Fi", Security.PERSONAL, "s3cret-pass")
+        assert await manager.join(login) is None  # it worked
         [keyfile] = keyfiles(tmp_path)
         assert mode_of(keyfile) == 0o600
         new = keyfile.stem.removeprefix("lucy-")
@@ -265,8 +265,8 @@ class TestNetworkManager:
         refused = Completed(4, "", "Error: Connection activation failed: Secrets were required")
         nmcli = FakeNmcli({"connection up uuid": refused})
         manager = self.manager(tmp_path, nmcli)
-        result = await manager.join(WifiLogin("School Wi-Fi", Security.PERSONAL, "wrong-pass"))
-        assert result.problem is JoinProblem.WRONG_PASSWORD
+        problem = await manager.join(WifiLogin("School Wi-Fi", Security.PERSONAL, "wrong-pass"))
+        assert problem is JoinProblem.WRONG_PASSWORD
         new = nmcli.calls[1][-1]
         assert nmcli.ran(f"connection delete uuid {new}")
         assert not nmcli.ran("delete uuid old-uuid")  # what worked before is untouched
@@ -316,7 +316,7 @@ class TestHotspot:
         made = load_hotspot(path, create=True)
         assert re.fullmatch(r"Lucy-Setup-\d{4}", made.ssid)
         assert re.fullmatch(r"[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}", made.password)
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert mode_of(path) == 0o600
         assert load_hotspot(path) == made
         assert load_hotspot(path, create=True) == made
 
@@ -353,15 +353,16 @@ class TestSettingsStore:
     def test_every_field_on_the_page_is_a_real_setting(self) -> None:
         config = Config()
         hints: dict[type, dict[str, typing.Any]] = {}
-        for path, field in FIELD.items():
-            *parents, name = path.split(".")
+        for field in (field for section in SECTIONS for field in section.fields):
+            *parents, name = field.path.split(".")
             owner: typing.Any = config
             for parent in parents:
                 owner = getattr(owner, parent)
             kind = hints.setdefault(type(owner), typing.get_type_hints(type(owner)))[name]
-            assert kind is field.kind, path
+            assert kind is field.kind, field.path
             if field.kind in (int, float):
-                assert field.low <= getattr(owner, name) <= field.high, path
+                assert math.isfinite(field.high), field.path  # the number box needs a top
+                assert field.low <= getattr(owner, name) <= field.high, field.path
 
     def test_update_keeps_the_comments_and_checks_first(self, config_file: Path) -> None:
         store = SettingsStore(config_file, config_file.parent / "credentials")
@@ -370,7 +371,7 @@ class TestSettingsStore:
         assert "volume = 1.2                   # 1.0 = her usual loudness, whichever" in text
         assert "# Lucy the Goose: runtime configuration" in text
         assert store.load().motors.motion.beak_max_power == 0.7
-        assert stat.S_IMODE(config_file.stat().st_mode) == 0o644
+        assert mode_of(config_file) == 0o644
         before = config_file.read_text()
         with pytest.raises(ConfigError, match="beak_min_power"):
             store.update({"motors.enabled": True, "motors.motion.beak_min_power": 0.9})
@@ -409,8 +410,8 @@ class TestSettingsStore:
         store.set_key("groq_api_key", "  gsk_abcdefghijklmnop1234 \n")
         path = tmp_path / "credentials" / "groq_api_key"
         assert path.read_text() == "gsk_abcdefghijklmnop1234"
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        assert mode_of(path) == 0o600
+        assert mode_of(path.parent) == 0o700
         assert store.key_status("groq_api_key").ending == "1234"
         store.set_key("groq_api_key", "")
         assert path.exists()  # lucy.service still loads the (empty) credential
@@ -523,7 +524,7 @@ class Rig:
         return await asyncio.wait_for(self.task, 2.0)
 
     def wrote(self, *turns: TurnRecord) -> None:
-        """What Lucy wrote in her logbook before setup mode started."""
+        """Log turns as Lucy would have before setup mode started."""
         lucy = Logbook(self.logbook.path)
         for turn in turns:
             lucy.record(turn)
@@ -728,8 +729,6 @@ DISCLOSURE = TurnRecord(
 
 
 class TestConversations:
-    """Her logbook on the page: what was said to Lucy, for a grown-up to read and delete."""
-
     async def test_the_settings_page_says_what_is_written_down(self, config_file: Path) -> None:
         rig = Rig(config_file)
         rig.wrote(chat(0, "why is the sky blue"), DISCLOSURE)
@@ -738,7 +737,7 @@ class TestConversations:
             assert "2 conversations written down" in page
             assert "1 of them with a safety screen stepping in" in page
             assert 'href="/conversations"' in page
-            assert "why is the sky blue" not in page  # the words are one tap further in
+            assert "why is the sky blue" not in page  # only on the conversations page
 
     async def test_conversations_are_shown_latest_first_with_what_the_screens_did(
         self, config_file: Path
@@ -797,7 +796,7 @@ class TestConversations:
             assert "question number 00" in last
             assert "question number 03" not in last
             assert "Older" not in last
-            for odd in ("99", "0", "-1", "x", "\u00b2"):  # anything else: the nearest real page
+            for odd in ("99", "0", "-1", "x", "\u00b2"):  # clamped to the nearest real page
                 reply = await rig.client.get("/conversations", params={"page": odd})
                 assert reply.status_code == 200
 
@@ -868,8 +867,7 @@ class TestConversations:
     async def test_a_logbook_setup_mode_is_shut_out_of_does_not_stop_her_setup_wifi(
         self, config_file: Path
     ) -> None:
-        """Her logbook's folder belongs to the lucy user and is closed to everyone else.
-        Being shut out of it once stopped setup mode before its Wi-Fi came on."""
+        """Regression: an unreadable logbook folder (owned by lucy) once stopped the hotspot."""
         rig = Rig(config_file)
         rig.wrote(chat(0, "hi lucy"))
         folder = rig.logbook.path.parent
@@ -925,7 +923,9 @@ class TestStarting:
         assert not started
         await start_if_offline(config, DemoNetwork(online=False), start)
         assert started == [True]
-        off = load_config(None).__class__(setup=type(config.setup)(when_offline=False))
+        off = dataclasses.replace(
+            config, setup=dataclasses.replace(config.setup, when_offline=False)
+        )
         await start_if_offline(off, DemoNetwork(online=False), start)
         assert started == [True]
 
@@ -974,8 +974,7 @@ class TestStarting:
         assert not (tmp_path / SETUP_REQUEST).exists()  # so it cannot start setup mode later
 
     async def test_the_knock_and_the_words_hand_over(self, tmp_path: Path) -> None:
-        """Tap, tap, hold, "enter into setup mode": through the real controller and pipeline,
-        up to the request that systemd acts on."""
+        """Tap, tap, hold, "enter into setup mode" via the real controller and pipeline."""
         stop = asyncio.Event()
         handover = SetupHandover(stop, {"RUNTIME_DIRECTORY": str(tmp_path)}, wait_s=5.0)
         tts, speaker, indicator, mic = FakeTTS(), FakeSpeaker(), FakeIndicator(), FakeMic()
@@ -1029,55 +1028,63 @@ class TestStarting:
 # -- the HTTP server ---------------------------------------------------------------------------
 
 
+async def echo(request: web.Request) -> web.Response:
+    if request.path == "/boom":
+        raise RuntimeError("boom")
+    return html(f"{request.method} {request.path} {await read_form(request)}")
+
+
 class TestHttp:
-    async def exchange(self, raw: bytes) -> bytes:
-        async def echo(request: HttpRequest) -> HttpResponse:
-            return HttpResponse.html(f"{request.method} {request.path} {dict(request.form)}")
-
-        server = await start_server(echo, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
+    @pytest.fixture
+    async def client(self) -> AsyncIterator[httpx.AsyncClient]:
+        runner = await start_server(echo, "127.0.0.1", 0)
+        port = runner.addresses[0][1]
         try:
-            reader, writer = await asyncio.open_connection("127.0.0.1", port)
-            writer.write(raw)
-            await writer.drain()
-            reply = await reader.read()
-            writer.close()
-            return reply
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+                yield client
         finally:
-            server.close()
+            await runner.cleanup()
 
-    async def test_form(self) -> None:
-        body = b"a=1&b=x+y&c="
-        reply = await self.exchange(
-            b"POST /save HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-            b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
-        )
-        assert reply.startswith(b"HTTP/1.1 200 OK")
-        assert b"POST /save {'a': '1', 'b': 'x y', 'c': ''}" in reply
-        assert b"Connection: close" in reply
+    async def test_form(self, client: httpx.AsyncClient) -> None:
+        reply = await client.post("/save", data={"a": "1", "b": "x y", "c": ""})
+        assert reply.status_code == 200
+        assert reply.text == "POST /save {'a': '1', 'b': 'x y', 'c': ''}"
+        assert reply.headers["content-security-policy"].startswith("default-src 'none'")
+
+    async def test_only_url_encoded_forms(self, client: httpx.AsyncClient) -> None:
+        reply = await client.post("/save", data={"a": "1"}, files={"f": ("f", b"x")})
+        assert reply.text == "POST /save {}"
 
     @pytest.mark.parametrize(
-        ("raw", "status"),
+        ("form", "status"),
         [
-            (b"NONSENSE\r\n\r\n", b"400"),
-            (b"POST / HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n", b"413"),
-            (b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", b"501"),
-            (b"GET / HTTP/1.1\r\n" + b"X: " + b"y" * 20_000 + b"\r\n\r\n", b"431"),
+            ({"a": "y" * 300_000}, 413),
+            ({f"k{i}": "v" for i in range(201)}, 413),
+            (b"a=\xff", 400),
         ],
     )
-    async def test_refuses_what_it_does_not_handle(self, raw: bytes, status: bytes) -> None:
-        assert (await self.exchange(raw)).split(b" ")[1] == status
+    async def test_refuses_what_it_does_not_handle(
+        self, client: httpx.AsyncClient, form: dict[str, str] | bytes, status: int
+    ) -> None:
+        if isinstance(form, bytes):
+            type_ = {"content-type": "application/x-www-form-urlencoded"}
+            reply = await client.post("/save", content=form, headers=type_)
+        else:
+            reply = await client.post("/save", data=form)
+        assert reply.status_code == status
+        assert "content-security-policy" in reply.headers
 
-    async def test_head_has_no_body(self) -> None:
-        reply = await self.exchange(b"HEAD / HTTP/1.1\r\nHost: x\r\n\r\n")
-        assert reply.endswith(b"\r\n\r\n")
-        assert b"Content-Length: " in reply
+    async def test_head_has_no_body(self, client: httpx.AsyncClient) -> None:
+        reply = await client.head("/")
+        assert reply.content == b""
+        assert reply.headers["content-length"] == "9"
 
-    async def test_reads_one_request(self) -> None:
-        reader = asyncio.StreamReader()
-        reader.feed_data(b"GET /a?x=1 HTTP/1.1\r\nHost: Lucy\r\n\r\n")
-        request = await read_request(reader)
-        assert (request.path, dict(request.query), request.host) == ("/a", {"x": "1"}, "lucy")
+    async def test_a_failing_page_is_logged_not_shown(
+        self, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        reply = await client.get("/boom")
+        assert (reply.status_code, reply.text) == (500, "Something went wrong.")
+        assert "GET /boom failed" in caplog.text
 
 
 class TestConfig:

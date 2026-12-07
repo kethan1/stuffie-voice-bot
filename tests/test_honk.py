@@ -95,20 +95,20 @@ class TestGooseCall:
     def test_a_question_rises_and_an_exclamation_falls(self) -> None:
         excited = goose_call(RATE, Shape(end=0.82, honk_s=0.15))
         curious = goose_call(RATE, Shape(end=1.22, honk_s=0.15))
-        # Compare the start of the honk (after the break) with its end.
+        # Honk start vs. end.
         assert pitch_hz(excited, 0.255, 400, 1000) < pitch_hz(excited, 0.165, 400, 1000) * 0.9
         assert pitch_hz(curious, 0.255, 400, 1000) > pitch_hz(curious, 0.165, 400, 1000) * 1.12
 
     def test_brassy_like_a_goose_not_deep_like_a_person(self) -> None:
         call = goose_call(RATE, Shape(rasp=0.0))
-        assert share_of_energy(call, 600, 1800) > 0.6  # the pitch and its second partial
-        assert share_of_energy(call, 3300, 5500) > 0.05  # and a brassy edge above the dip
+        assert share_of_energy(call, 600, 1800) > 0.6  # pitch and 2nd partial
+        assert share_of_energy(call, 3300, 5500) > 0.05  # brassy edge
         assert share_of_energy(call, 3300, 5500) > 3 * share_of_energy(call, 2500, 3300)
         assert share_of_energy(call, 0, 500) < 0.02
 
     def test_rasp_drops_the_honk_back_into_period_doubling(self) -> None:
-        # Sound at one and a half times the pitch (1110 Hz), where no partial of the honk is.
-        # The rasp comes in random moments, so look at a few calls.
+        # Energy at 1.5x the pitch (1110 Hz), where the honk has no partial. Rasp is random,
+        # so sum over several calls.
         def doubled(rasp: float) -> float:
             calls = (goose_call(RATE, Shape(rasp=rasp), seed=seed) for seed in range(6))
             return sum(share_of_energy(call, 1040, 1180) for call in calls)

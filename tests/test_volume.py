@@ -1,12 +1,10 @@
-"""Changing Lucy's volume by asking, and making audio louder without clipping it."""
+"""Spoken volume requests."""
 
-import numpy as np
 import pytest
 
-from lucy.core.audio import CueKind, adjust_volume, level_dbfs, soft_limit
 from lucy.core.phrases import Phrase
 from lucy.core.volume import Volume, VolumeRequest, VolumeSettings, volume_request
-from tests.fakes import FakeSpeaker, tone
+from tests.fakes import FakeSpeaker
 
 LOUDER, QUIETER = VolumeRequest.LOUDER, VolumeRequest.QUIETER
 LOUDEST, QUIETEST = VolumeRequest.LOUDEST, VolumeRequest.QUIETEST
@@ -101,29 +99,3 @@ class TestVolume:
         assert speaker.volume_db == 6.0
         assert volume.change(QUIETEST) is Phrase.QUIETEST
         assert speaker.volume_db == -12.0
-
-
-class TestAdjustVolume:
-    def test_changes_the_level_by_that_many_decibels(self) -> None:
-        quiet = tone(0.5, dbfs=-30.0)
-        assert level_dbfs(adjust_volume(quiet, 6.0)) == pytest.approx(-24.0, abs=0.1)
-        assert level_dbfs(adjust_volume(quiet, -6.0)) == pytest.approx(-36.0, abs=0.1)
-        assert adjust_volume(quiet, 0.0) is quiet
-
-    def test_her_voice_gets_much_louder_without_clipping(self) -> None:
-        speech = tone(0.5, dbfs=-17.0)  # as loud as her voice
-        louder = adjust_volume(speech, 9.0)
-        assert level_dbfs(louder) > level_dbfs(speech) + 7  # nearly all of it
-        loudest = adjust_volume(tone(0.5, dbfs=-3.0), 9.0).samples()  # already at full scale
-        assert int(np.abs(loudest).max()) < 32767  # rounded off, never flattened at the top
-
-    def test_keeps_the_cues(self) -> None:
-        honk = tone(0.2).cued(CueKind.HONK)
-        assert adjust_volume(honk, 6.0).cues == honk.cues
-
-    def test_soft_limit_is_smooth_and_bounded(self) -> None:
-        x = np.linspace(-4, 4, 8001)
-        y = soft_limit(x)
-        assert np.all(np.abs(y) < 1.0)
-        assert np.array_equal(y[np.abs(x) <= 0.5], x[np.abs(x) <= 0.5])
-        assert np.all(np.diff(y) > 0)  # never folds back on itself

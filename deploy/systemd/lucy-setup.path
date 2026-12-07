@@ -1,11 +1,10 @@
 [Unit]
 Description=Start Lucy's setup mode when she asks for it
-# She asks when her wing is held while she wakes up, or when it is tapped twice and then
-# held while a grown-up says "enter setup mode".
+# Wing held at wake-up, or two taps then hold and "enter setup mode".
 Documentation=file:///opt/lucy/src/docs/OPERATIONS.md
 
 [Path]
-# Lucy (lucy.service, RuntimeDirectory=lucy) writes this file. It goes away when she stops.
+# Written by lucy.service (RuntimeDirectory=lucy); removed when she stops.
 PathExists=/run/lucy/setup-request
 Unit=lucy-setup.service
 

@@ -1,9 +1,8 @@
 """Lucy's beak and body motors on an L293D dual H-bridge (docs/HARDWARE.md).
 
-Each motor has one half of the L293D: an enable pin (1,2EN or 3,4EN) on a hardware PWM
-channel, which sets its speed (the Pi 4 has exactly two), and two inputs (1A and 2A, or 3A
-and 4A) on GPIO lines, which pick its direction. ``power`` runs from -1 to 1: the sign picks
-the way, and 0 lets the motor **coast**, so the beak's spring can snap it shut.
+Each motor uses half the L293D: its enable pin (1,2EN or 3,4EN) on one of the Pi 4's two
+hardware PWM channels sets speed; two GPIO inputs (1A/2A or 3A/4A) set direction. ``power``
+is -1..1; 0 lets the motor **coast** so the beak's spring snaps it shut.
 
 =============  ======  ======  ==============  ================================
 power          1A      2A      EN              the motor
@@ -13,22 +12,14 @@ below 0        low     high    PWM, = |power|  reverse, coasting between pulses
 0              (kept)  (kept)  low             coasts (the beak's spring shuts it)
 =============  ======  ======  ==============  ================================
 
-An L293D brakes a motor whenever its two inputs are at the same level and its enable pin is
-high. A braked beak motor would fight the spring and hold the beak open, so the PWM goes on
-the enable pin: with it low the outputs are off and the motor coasts. The inputs change only
-when the direction does, with the enable pin low first, so turning around never brakes
-either. The L293D has no sleep mode: with both enable pins low its outputs are off, but its
-logic keeps drawing a little from the Pi's 5 V.
-
-The PWM runs in hardware at 20 kHz, which is above hearing (so the motors do not whine) and
-takes no CPU. Each change of speed is one sysfs write of a few microseconds, made on the
-event loop: no threads and no polling.
-
-Every line Lucy drives is pulled low while the Pi boots (GPIO 9 to 27 default to
-pull-down), so both enable pins stay low and the motors stay still until Lucy starts. A
-sysfs PWM channel keeps running after the process that set it exits, so ``close()`` stops
-everything, and the service's ``ExecStopPost`` runs ``lucy motors --off`` in case Lucy was
-killed before she could.
+* An L293D brakes when both inputs match and EN is high; a braked beak would fight the
+  spring. So PWM goes on EN (low = outputs off = coast), and inputs change only with EN low,
+  so reversing never brakes. No sleep mode: logic still draws a little 5 V with EN low.
+* Hardware PWM at 20 kHz: inaudible, no CPU; each speed change is one sysfs write on the
+  event loop.
+* GPIO 9-27 default to pull-down at boot, so motors stay still until Lucy starts.
+* Sysfs PWM outlives the process, so ``close()`` stops it and ``ExecStopPost`` runs
+  ``lucy motors --off`` in case Lucy was killed.
 """
 
 import contextlib
@@ -55,18 +46,17 @@ class Line(Protocol):
 
 class Pwm(Protocol):
     def set(self, duty: float) -> None:
-        """Set the fraction of each period the output is high, from 0 to 1."""
+        """Set the duty cycle, 0 to 1."""
         ...
 
     def close(self) -> None: ...
 
 
 class SysfsPwm:
-    """One hardware PWM channel, through the kernel's ``/sys/class/pwm`` interface.
+    """One hardware PWM channel via ``/sys/class/pwm``.
 
-    On a Pi 4, ``dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4`` puts channel 0 of
-    ``pwmchip0`` on GPIO12 and channel 1 on GPIO13. Raspberry Pi OS's udev rules let the
-    ``gpio`` group use it; :meth:`open` waits for udev to grant that after exporting.
+    On a Pi 4, ``dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4`` puts ``pwmchip0``
+    channels 0/1 on GPIO12/13. Pi OS udev rules grant the ``gpio`` group access after export.
     """
 
     def __init__(self, directory: Path, period_ns: int) -> None:
@@ -78,7 +68,7 @@ class SysfsPwm:
     def open(
         cls, chip: Path, channel: int, frequency_hz: float, *, wait_s: float = 2.0
     ) -> "SysfsPwm":
-        """Export ``channel`` if needed and start it at ``frequency_hz`` with the output low."""
+        """Export ``channel`` if needed and start it at ``frequency_hz``, output low."""
         if not (chip / "npwm").exists():
             raise ConfigError(
                 f"{chip} does not exist: add the PWM overlay to config.txt "
@@ -101,7 +91,7 @@ class SysfsPwm:
             try:
                 pwm._start()
                 return pwm
-            except (PermissionError, FileNotFoundError) as error:  # udev is not done with it yet
+            except (PermissionError, FileNotFoundError) as error:  # udev not done yet
                 if time.monotonic() > deadline:
                     raise ConfigError(
                         f"no permission on {directory} (is the user in the 'gpio' group?)"
@@ -110,7 +100,7 @@ class SysfsPwm:
 
     def _start(self) -> None:
         if self._read("duty_cycle") > self._period:
-            self._write("duty_cycle", 0)  # the kernel refuses a period shorter than the duty
+            self._write("duty_cycle", 0)  # kernel refuses a period shorter than the duty
         self._write("period", self._period)
         self._write("duty_cycle", 0)
         self._write("enable", 1)
@@ -134,7 +124,7 @@ class SysfsPwm:
 
 
 class HBridge:
-    """One half of the L293D: its enable pin on a PWM channel, its two inputs on GPIO lines."""
+    """Half an L293D: enable pin on PWM, two inputs on GPIO lines."""
 
     def __init__(self, pwm: Pwm, forward: Line, backward: Line) -> None:
         self._pwm = pwm
@@ -146,18 +136,18 @@ class HBridge:
         backward.set(False)
 
     def drive(self, power: float) -> None:
-        # float(): the beak's power is a NumPy scalar, whose comparisons cannot be subtracted.
+        # float(): a NumPy scalar's comparisons can't be subtracted.
         power = float(min(1.0, max(-1.0, power)))
         way = (power > 0) - (power < 0)
         if way and way != self._way:
-            self._pwm.set(0.0)  # outputs off while the inputs change, so it never brakes
+            self._pwm.set(0.0)  # outputs off while inputs change, so it never brakes
             self._forward.set(way > 0)
             self._backward.set(way < 0)
             self._way = way
         self._pwm.set(abs(power))
 
     def close(self) -> None:
-        """Let the motor coast with both inputs low, then release the channel and the lines."""
+        """Coast with both inputs low, then release the channel and lines."""
         self._pwm.set(0.0)
         self._forward.set(False)
         self._backward.set(False)
@@ -199,11 +189,10 @@ def open_l293d(
     gpio_chip: str,
     channels: Mapping[Motor, tuple[int, int, int]],
 ) -> L293d:
-    """Claim a PWM channel and two input lines per motor, with both motors still.
+    """Claim a PWM channel and two input lines per motor, motors still.
 
-    ``channels`` maps each motor to (PWM channel on its enable pin, forward line on 1A or
-    3A, backward line on 2A or 4A). Blocking: it may wait a moment for udev to make a newly
-    exported PWM channel writable.
+    ``channels``: motor -> (EN PWM channel, forward line 1A/3A, backward line 2A/4A).
+    Blocks briefly while udev makes a new PWM channel writable.
     """
     from lucy.adapters.gpio import GpioOutput
 

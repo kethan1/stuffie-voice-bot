@@ -1,9 +1,6 @@
-"""Fixed things Lucy says, rendered once and replayed from memory.
+"""Lucy's fixed lines, rendered once and cached as PCM.
 
-Error and safety replies must work when the network does not, and should not
-cost synthesis time when a child is already waiting, so each line is rendered
-by Lucy's voice on first use (or ahead of time by :meth:`preload`) and cached
-as PCM. Several variants per phrase keep Lucy from sounding robotic.
+Cached so error and safety lines work offline and play without synthesis delay.
 """
 
 import asyncio
@@ -62,13 +59,13 @@ class PhraseBook:
         return (await self.line(phrase))[1]
 
     async def line(self, phrase: Phrase) -> tuple[str, Pcm]:
-        """One of the phrase's lines, picked at random, and its audio."""
+        """A random variant of ``phrase`` and its audio."""
         text = self._rng.choice(self._lines[phrase])
-        # Shielded: if the turn is interrupted, the render still finishes and is cached.
+        # Shielded: an interrupted turn still lets the render finish and be cached.
         return text, await asyncio.shield(self._render(text))
 
     async def preload(self) -> None:
-        """Render every line, one at a time so a real turn is never stuck behind a batch."""
+        """Render every line, one at a time so a real turn never waits behind a batch."""
         for lines in self._lines.values():
             for text in lines:
                 try:
@@ -77,7 +74,7 @@ class PhraseBook:
                     log.warning("could not pre-render phrase %r", text, exc_info=True)
 
     def forget(self) -> None:
-        """Drop every finished render, so each line is rendered again the next time it is used."""
+        """Drop finished renders so each line is re-rendered on next use."""
         for text, future in list(self._cache.items()):
             if future.done():
                 del self._cache[text]

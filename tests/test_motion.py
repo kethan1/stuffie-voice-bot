@@ -1,8 +1,7 @@
-"""Lucy's moving beak and body (lucy.core.motion), with motors that record each command.
+"""Beak and body motion (lucy.core.motion) against recording motors.
 
-Most tests report a clip as having started in the past, so every move it plans is due at
-once and the sequence can be checked without waiting. The few that check timing wait for
-real, for a fraction of a second.
+Most tests report clips as started in the past so every move is due at once; a few wait
+for real to check timing.
 """
 
 import asyncio
@@ -71,8 +70,6 @@ class TestLoudness:
         assert 0.3 < loudness(tone(0.1, RATE, dbfs=-25.0)).mean() < 0.7
 
     def test_it_is_set_against_the_level_her_speech_arrives_at(self) -> None:
-        """Whichever voice speaks: a stressed syllable opens it wide, an ordinary one most
-        of the way, and an unstressed one a little."""
         assert loudness(tone(0.1, RATE, dbfs=SPEECH_DBFS + 3.0)).min() == 1.0
         assert 0.8 < loudness(tone(0.1, RATE, dbfs=SPEECH_DBFS)).mean() < 0.95
         assert 0.1 < loudness(tone(0.1, RATE, dbfs=SPEECH_DBFS - 12.0)).mean() < 0.35
@@ -135,7 +132,7 @@ class TestBeak:
 
     async def test_shuts_when_the_sound_stops_mid_word(self) -> None:
         puppeteer, motors = rig()
-        await play_at_once(puppeteer, loud(0.1))  # no trailing silence, and nothing after it
+        await play_at_once(puppeteer, loud(0.1))  # no trailing silence, nothing after
         assert motors.powers(Motor.BEAK)[-1] == 0.0
 
     async def test_stays_shut_for_chimes(self) -> None:
@@ -219,8 +216,6 @@ class TestBody:
 
 
 class TestMoves:
-    """The moves she makes on purpose (lucy.core.moves): each arrives as a cued pause."""
-
     def test_every_move_has_a_routine(self) -> None:
         assert set(ROUTINES) == set(Move)
         for move, routine in ROUTINES.items():
@@ -232,7 +227,7 @@ class TestMoves:
     def test_no_routine_runs_a_motor_as_long_as_it_may_be_held(
         self, move: Move, two_way: bool
     ) -> None:
-        """Each has rests of its own, so the hold limit never has to cut a move short."""
+        """Routines rest on their own, so the hold limit never cuts one short."""
         limit = MotionSettings().max_hold_s
         for gesture in (ROUTINES[move].body, ROUTINES[move].beak):
             running = longest = 0.0

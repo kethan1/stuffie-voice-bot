@@ -1,16 +1,12 @@
-"""Wi-Fi through NetworkManager: scanning, Lucy's setup hotspot, and joining a network safely.
+"""Wi-Fi through NetworkManager: scanning, the setup hotspot, and joining a network safely.
 
-Connections are written as NetworkManager keyfiles and loaded with ``nmcli connection
-load``, so a password never appears on a command line, where any process could read it.
-
-Joining is all or nothing. The new network is added with autoconnect off and tried. Only if
-it works is it kept (autoconnect on), and any older profile for the same network removed.
-If it fails, it is deleted again, and every network saved before is just as it was.
-
-The Pi's Wi-Fi chip is either Lucy's hotspot or a client of another network, never both,
-and it scans poorly while it is a hotspot, so setup mode scans first and keeps the list.
-nmcli runs with ``LC_ALL=C``, so its messages (which say why a network failed) are in
-English, whatever language the system uses.
+- Connections are keyfiles loaded with ``nmcli connection load``, so passwords never appear
+  on a command line (visible to any process).
+- Joining is all or nothing: added with autoconnect off, kept only if it works (replacing
+  older profiles for that SSID), otherwise deleted.
+- The Pi's chip is hotspot or client, never both, and scans poorly as a hotspot, so setup
+  mode scans first.
+- nmcli runs with ``LC_ALL=C`` so its failure messages can be matched in English.
 """
 
 import asyncio
@@ -39,17 +35,17 @@ REACH_TIMEOUT_S = 5.0
 
 
 class NetworkError(LucyError):
-    """NetworkManager refused to do something (start the hotspot, forget a network)."""
+    """NetworkManager refused an operation."""
 
 
 class Security(StrEnum):
     OPEN = "open"
     PERSONAL = "personal"
-    """A password: WPA2, or WPA2 and WPA3 together. Most homes, and many schools."""
+    """WPA2, or WPA2/WPA3 mixed."""
     WPA3 = "wpa3"
-    """A password, on a network that only allows WPA3."""
+    """WPA3 only."""
     ENTERPRISE = "enterprise"
-    """A username and a password (802.1X with PEAP), as many school networks use."""
+    """802.1X with PEAP: username and password."""
 
 
 def security_of(flags: str) -> Security:
@@ -66,8 +62,6 @@ def security_of(flags: str) -> Security:
 
 @dataclass(frozen=True, slots=True)
 class WifiNetwork:
-    """A network in range."""
-
     ssid: str
     signal: int
     """0 to 100."""
@@ -121,16 +115,6 @@ class JoinProblem(StrEnum):
     FAILED = "failed"
 
 
-@dataclass(frozen=True, slots=True)
-class JoinResult:
-    problem: JoinProblem | None = None
-    detail: str = ""
-
-    @property
-    def ok(self) -> bool:
-        return self.problem is None
-
-
 def join_problem(message: str) -> JoinProblem:
     """Why nmcli could not activate a connection, from its (English) error message."""
     text = message.lower()
@@ -144,8 +128,6 @@ def join_problem(message: str) -> JoinProblem:
 
 
 class Network(Protocol):
-    """What setup mode needs from the Wi-Fi."""
-
     @property
     def mac_address(self) -> str: ...
 
@@ -160,21 +142,21 @@ class Network(Protocol):
     async def saved(self) -> list[SavedNetwork]: ...
 
     async def start_hotspot(self, hotspot: Hotspot) -> None:
-        """Turn on Lucy's own Wi-Fi (leaving any other network). Raises NetworkError."""
+        """Leaves any other network. Raises NetworkError."""
         ...
 
     async def stop_hotspot(self) -> None:
-        """Turn it off: NetworkManager then joins a saved network in range by itself."""
+        """NetworkManager then autoconnects to a saved network in range."""
         ...
 
-    async def join(self, login: WifiLogin) -> JoinResult:
-        """Try a network, and keep it only if it works."""
+    async def join(self, login: WifiLogin) -> JoinProblem | None:
+        """Try a network and keep it only if it works. None on success."""
         ...
 
     async def forget(self, uuid: str) -> None: ...
 
     async def reaches(self, host: str, port: int) -> bool:
-        """Whether ``host`` answers over the network Lucy is on now."""
+        """Whether ``host`` answers over the current network."""
         ...
 
 
@@ -238,7 +220,7 @@ class NetworkManager:
         listing = ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list"]
         listing += ["ifname", self._interface]
         result = await self._run([*listing, "--rescan", "yes"])
-        if result.returncode != 0:  # e.g. a scan has only just finished: use what it found
+        if result.returncode != 0:  # e.g. refused right after a scan: use cached results
             result = await self._run([*listing, "--rescan", "no"])
         if result.returncode != 0:
             log.warning("could not list Wi-Fi networks: %s", result.stderr.strip())
@@ -270,14 +252,15 @@ class NetworkManager:
     async def stop_hotspot(self) -> None:
         await self._nmcli("connection", "down", "uuid", HOTSPOT_UUID)  # fine if already down
 
-    async def join(self, login: WifiLogin) -> JoinResult:
+    async def join(self, login: WifiLogin) -> JoinProblem | None:
         new = str(uuids.uuid4())
         path = self._connections / f"lucy-{new}.nmconnection"
         write_atomically(path, network_keyfile(login, new), 0o600)
         loaded = await self._nmcli("connection", "load", str(path))
         if loaded.returncode != 0:
+            log.info("could not load the network: %s", loaded.stderr.strip())
             path.unlink(missing_ok=True)
-            return JoinResult(JoinProblem.FAILED, loaded.stderr.strip())
+            return JoinProblem.FAILED
         up = await self._nmcli("--wait", str(JOIN_TIMEOUT_S), "connection", "up", "uuid", new)
         if up.returncode != 0:
             detail = (up.stderr or up.stdout).strip()
@@ -285,12 +268,12 @@ class NetworkManager:
             if (await self._nmcli("connection", "delete", "uuid", new)).returncode != 0:
                 path.unlink(missing_ok=True)
                 await self._nmcli("connection", "reload")
-            return JoinResult(join_problem(detail), detail)
+            return join_problem(detail)
         await self._nmcli("connection", "modify", "uuid", new, "connection.autoconnect", "yes")
         for old in await self.saved():  # an older profile may hold an out-of-date password
             if old.ssid == login.ssid and old.uuid != new:
                 await self._nmcli("connection", "delete", "uuid", old.uuid)
-        return JoinResult()
+        return None
 
     async def forget(self, uuid: str) -> None:
         if uuid == HOTSPOT_UUID:
@@ -315,13 +298,12 @@ class NetworkManager:
     async def _nmcli(self, *args: str) -> Completed:
         return await self._run(["nmcli", *args])
 
-    async def _must(self, *args: str) -> Completed:
+    async def _must(self, *args: str) -> None:
         result = await self._nmcli(*args)
         if result.returncode != 0:
             raise NetworkError(
                 (result.stderr or result.stdout).strip() or f"nmcli {args[0]} failed"
             )
-        return result
 
 
 # -- nmcli output and keyfiles -------------------------------------------------------------
@@ -349,7 +331,7 @@ def parse_scan(output: str) -> list[WifiNetwork]:
     best: dict[str, WifiNetwork] = {}
     for line in output.splitlines():
         fields = split_terse(line)
-        if len(fields) < 3 or not fields[0]:  # a hidden network has no name to show
+        if len(fields) < 3 or not fields[0]:  # hidden networks have no name
             continue
         ssid, signal, flags = fields[0], fields[1], fields[2]
         network = WifiNetwork(ssid, int(signal) if signal.isdigit() else 0, security_of(flags))
@@ -359,8 +341,7 @@ def parse_scan(output: str) -> list[WifiNetwork]:
 
 
 def _value(text: str) -> str:
-    """``text`` as a keyfile (GKeyFile) string: backslashes, line breaks, and leading spaces
-    escaped, so any password survives exactly."""
+    """Escape ``text`` as a GKeyFile string, so any password survives exactly."""
     out, leading = [], True
     for char in text:
         if leading and char == " ":
@@ -372,104 +353,88 @@ def _value(text: str) -> str:
 
 
 def _ssid(ssid: str) -> str:
-    """An SSID as a list of byte values ("76;117;99;121;"): NetworkManager reads any name,
-    with any characters, exactly."""
+    """An SSID as byte values ("76;117;99;121;"), so any characters survive exactly."""
     return "".join(f"{byte};" for byte in ssid.encode())
 
 
-def _keyfile(groups: Sequence[tuple[str, Sequence[tuple[str, str]]]]) -> str:
-    lines = ["# Written by Lucy's setup mode (lucy.setup.network)."]
-    for name, entries in groups:
-        lines += ["", f"[{name}]", *(f"{key}={value}" for key, value in entries)]
-    return "\n".join(lines) + "\n"
+_HEADER = "# Written by Lucy's setup mode (lucy.setup.network).\n"
 
 
 def network_keyfile(login: WifiLogin, uuid: str) -> str:
-    wifi = [("mode", "infrastructure"), ("ssid", _ssid(login.ssid))]
-    if login.hidden:
-        wifi.append(("hidden", "true"))
-    # The Pi's own address, never a random one, so a school can allow Lucy by her MAC address.
-    wifi.append(("cloned-mac-address", "permanent"))
-    groups: list[tuple[str, Sequence[tuple[str, str]]]] = [
-        (
-            "connection",
-            [
-                ("id", _value(login.ssid)),
-                ("uuid", uuid),
-                ("type", "wifi"),
-                ("autoconnect", "false"),
-            ],
-        ),
-        ("wifi", wifi),
-    ]
-    match login.security:
-        case Security.PERSONAL | Security.WPA3:
-            key_mgmt = "sae" if login.security is Security.WPA3 else "wpa-psk"
-            groups.append(
-                ("wifi-security", [("key-mgmt", key_mgmt), ("psk", _value(login.password))])
-            )
-        case Security.ENTERPRISE:
-            groups.append(("wifi-security", [("key-mgmt", "wpa-eap")]))
-            groups.append(
-                (
-                    "802-1x",
-                    [
-                        ("eap", "peap;"),
-                        ("identity", _value(login.username)),
-                        ("password", _value(login.password)),
-                        ("phase2-auth", "mschapv2"),
-                    ],
-                )
-            )
-        case Security.OPEN:
-            pass
-    groups += [("ipv4", [("method", "auto")]), ("ipv6", [("method", "auto")])]
-    return _keyfile(groups)
+    hidden = "hidden=true\n" if login.hidden else ""
+    if login.security is Security.ENTERPRISE:
+        security = (
+            "\n[wifi-security]\nkey-mgmt=wpa-eap\n\n[802-1x]\neap=peap;\n"
+            f"identity={_value(login.username)}\npassword={_value(login.password)}\n"
+            "phase2-auth=mschapv2\n"
+        )
+    elif login.security is Security.OPEN:
+        security = ""
+    else:
+        key_mgmt = "sae" if login.security is Security.WPA3 else "wpa-psk"
+        security = f"\n[wifi-security]\nkey-mgmt={key_mgmt}\npsk={_value(login.password)}\n"
+    # cloned-mac-address=permanent: never randomised, so a school can allowlist her MAC.
+    return f"""{_HEADER}
+[connection]
+id={_value(login.ssid)}
+uuid={uuid}
+type=wifi
+autoconnect=false
+
+[wifi]
+mode=infrastructure
+ssid={_ssid(login.ssid)}
+{hidden}cloned-mac-address=permanent
+{security}
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+"""
 
 
 def hotspot_keyfile(hotspot: Hotspot, interface: str) -> str:
-    return _keyfile(
-        [
-            (
-                "connection",
-                [
-                    ("id", "Lucy setup hotspot"),
-                    ("uuid", HOTSPOT_UUID),
-                    ("type", "wifi"),
-                    ("interface-name", _value(interface)),
-                    ("autoconnect", "false"),
-                ],
-            ),
-            ("wifi", [("mode", "ap"), ("band", "bg"), ("ssid", _ssid(hotspot.ssid))]),
-            # WPA2 with AES only. Protected management frames off (pmf=1): some phones cannot
-            # join a Raspberry Pi's hotspot with them on.
-            (
-                "wifi-security",
-                [
-                    ("key-mgmt", "wpa-psk"),
-                    ("proto", "rsn;"),
-                    ("pairwise", "ccmp;"),
-                    ("group", "ccmp;"),
-                    ("pmf", "1"),
-                    ("psk", _value(hotspot.password)),
-                ],
-            ),
-            # "shared": NetworkManager hands out addresses and answers DNS, which
-            # deploy/networkmanager/lucy-setup.conf points at the settings page.
-            ("ipv4", [("method", "shared"), ("address1", f"{hotspot.address}/24")]),
-            ("ipv6", [("method", "disabled")]),
-        ]
-    )
+    # WPA2-AES only; pmf=1 (off) because some phones cannot join a Pi hotspot with PMF on.
+    # ipv4 shared: NetworkManager runs DHCP and DNS (deploy/networkmanager/lucy-setup.conf
+    # points DNS at the settings page).
+    return f"""{_HEADER}
+[connection]
+id=Lucy setup hotspot
+uuid={HOTSPOT_UUID}
+type=wifi
+interface-name={_value(interface)}
+autoconnect=false
+
+[wifi]
+mode=ap
+band=bg
+ssid={_ssid(hotspot.ssid)}
+
+[wifi-security]
+key-mgmt=wpa-psk
+proto=rsn;
+pairwise=ccmp;
+group=ccmp;
+pmf=1
+psk={_value(hotspot.password)}
+
+[ipv4]
+method=shared
+address1={hotspot.address}/24
+
+[ipv6]
+method=disabled
+"""
 
 
 # -- pretend Wi-Fi, for trying setup mode on a laptop ----------------------------------------
 
 
 class DemoNetwork:
-    """Pretend Wi-Fi for ``lucy setup --demo`` (and tests). Nothing real changes.
+    """Pretend Wi-Fi for ``lucy setup --demo`` and tests.
 
-    A password of ``wrong-password`` is refused, and a name that is not in range and not
-    marked hidden cannot be found.
+    Refuses the password ``wrong-password``, and unknown SSIDs not marked hidden.
     """
 
     def __init__(self, *, online: bool = True) -> None:
@@ -503,16 +468,16 @@ class DemoNetwork:
     async def stop_hotspot(self) -> None:
         self.hotspot = None
 
-    async def join(self, login: WifiLogin) -> JoinResult:
+    async def join(self, login: WifiLogin) -> JoinProblem | None:
         self.hotspot = None
         if login.password == "wrong-password":
-            return JoinResult(JoinProblem.WRONG_PASSWORD, "pretend: wrong password")
+            return JoinProblem.WRONG_PASSWORD
         if not login.hidden and login.ssid not in {n.ssid for n in self.networks}:
-            return JoinResult(JoinProblem.NOT_FOUND, "pretend: not in range")
+            return JoinProblem.NOT_FOUND
         self.joined.append(login)
         self.saved_networks = [n for n in self.saved_networks if n.ssid != login.ssid]
         self.saved_networks.append(SavedNetwork(f"demo-{len(self.joined)}", login.ssid, login.ssid))
-        return JoinResult()
+        return None
 
     async def forget(self, uuid: str) -> None:
         self.saved_networks = [n for n in self.saved_networks if n.uuid != uuid]

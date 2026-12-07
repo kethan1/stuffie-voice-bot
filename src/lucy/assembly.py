@@ -1,26 +1,11 @@
-"""Assembling Lucy's parts from her configuration.
+"""Builds Lucy's adapters from her config: the one place every command builds parts.
 
-This is the one place that turns settings into concrete adapters, so ``lucy run``
-(:mod:`lucy.app`), the other commands (:mod:`lucy.cli`), ``lucy doctor``, and setup mode
-all build a part the same way:
-
-* **Her brain** (:func:`build_cloud`): Groq, with Whisper for speech, gpt-oss for replies
-  (the 120B model as a rate-limit fallback), and a third model that writes her notes on an
-  allowance of its own.
-* **Her voice** (:func:`open_voice`): Speechify in the cloud, with Piper on the Pi standing
-  in whenever the cloud voice cannot speak (no network, no free characters left, a failing
-  service), and as her only voice when no Speechify key is set up. Each voice is brought to
-  her usual loudness (:mod:`lucy.core.levelling`), either one goes through her goose voice
-  (:mod:`lucy.core.goose_voice`), an interjected "Honk!" becomes a goose call
-  (:mod:`lucy.core.honk`), and a move written among her words ("*bob*") becomes a pause in
-  which she makes it (:mod:`lucy.core.moves`). The cloud voice streams at Piper's sample
-  rate, so one speaker stream plays either voice without resampling.
-* **Her ears and mouth** (:func:`open_microphone`, :func:`open_speaker`).
-* **Her body** (:func:`start_motion`): the L293D motor driver and the Puppeteer that moves
-  it in time with everything she says (:mod:`lucy.core.motion`). If the motors are not
-  fitted, or cannot be opened (no PWM overlay, a line in use), she keeps still and goes on
-  talking: a toy that cannot move is far better than a toy that cannot talk.
-* **Her wing button, power profiles, and logbook.**
+* Brain: Groq Whisper, gpt-oss (120B as rate-limit fallback), and a separate notes model
+  with its own rate limit.
+* Voice: Speechify, with Piper standing in on any failure. Both are levelled, then go
+  through the goose voice, honks, and moves. Speechify streams at Piper's sample rate, so
+  one speaker stream plays either.
+* Motors that fail to open are skipped: a toy that cannot move beats one that cannot talk.
 """
 
 import asyncio
@@ -68,7 +53,6 @@ class Cloud:
     stt: WhisperTranscriber
     chat: ChatModel
     notes: ChatModel
-    """Writes Lucy's notes (lucy.core.notes)."""
 
     async def aclose(self) -> None:
         await self.api.aclose()
@@ -107,7 +91,7 @@ def build_cloud(config: Config) -> Cloud:
         )
         chat = FallbackChat(chat, fallback)
     memory = config.memory
-    # No fallback model for the notes: they can wait, and children's answers cannot.
+    # No fallback for notes: they can wait; answers cannot.
     notes = StreamingChat(
         api, ChatModelSpec(memory.model, memory.params), timeout_s=memory.timeout_s
     )
@@ -120,17 +104,14 @@ def build_cloud(config: Config) -> Cloud:
 @dataclass(frozen=True, slots=True)
 class Voice:
     tts: TextToSpeech
-    """What Lucy speaks (and honks) with: the cloud voice backed by the on-device one, or the
-    on-device one alone."""
-    on_device: PiperSpeech
+    """Cloud voice backed by the on-device one, or the on-device one alone."""
     name: str
-    cloud: SpeechifySpeech | None = None
     api: ApiClient | None = None
     fallback: FallbackVoice | None = None
 
     @property
     def warmers(self) -> tuple[Prewarmable, ...]:
-        """The cloud voice's connection, to pre-warm while the child talks."""
+        """Connections to pre-warm while the child talks."""
         return () if self.api is None else (self.api,)
 
     def on_recovery(self, callback: Callable[[], None]) -> None:
@@ -138,18 +119,9 @@ class Voice:
         if self.fallback is not None:
             self.fallback.on_recovery(callback)
 
-    async def aclose(self) -> None:
-        if self.api is not None:
-            await self.api.aclose()
-        self.on_device.close()
-
 
 def load_on_device_voice(config: Config) -> PiperSpeech:
-    """Load Piper (blocking: reads the model and builds the onnxruntime session).
-
-    It speaks more slowly by as much as the goose voice will speed it up, so Lucy keeps her
-    usual pace. Its loudness is set afterwards (:class:`~lucy.core.levelling.LevelledVoice`).
-    """
+    """Load Piper (blocking). Slowed by as much as the goose voice speeds it up."""
     return PiperSpeech(
         config.tts.voice,
         threads=config.tts.threads,
@@ -160,15 +132,14 @@ def load_on_device_voice(config: Config) -> PiperSpeech:
 
 
 def as_goose(tts: TextToSpeech, *, goose_voice: float, honk_volume: float) -> TextToSpeech:
-    """``tts`` (at Lucy's usual loudness: :class:`~lucy.core.levelling.LevelledVoice`)
-    through her goose voice, calling each interjected "Honk!" as a goose would."""
+    """``tts`` (already levelled) through the goose voice, with "Honk!" as a goose call."""
     if goose_voice > 0:
         tts = GooseVoice(tts, goose_voice)
     return HonkingVoice(tts, GooseCalls(tts.sample_rate, volume=honk_volume))
 
 
 def connect_cloud_voice(config: Config) -> ApiClient | None:
-    """A client for the cloud voice service, or None when it has no API key."""
+    """Cloud voice client, or None without an API key."""
     settings = config.tts.cloud
     api_key = read_api_key(settings)
     if not api_key:
@@ -191,10 +162,9 @@ def connect_cloud_voice(config: Config) -> ApiClient | None:
 def build_voice(
     config: Config, on_device: PiperSpeech, *, cloud: bool = True, moving: bool = False
 ) -> Voice:
-    """Lucy's voice around ``on_device`` (loaded for ``tts.goose_voice``): the cloud voice in
-    front, unless ``cloud`` is False or it has no key.
+    """Lucy's voice: the cloud voice (if ``cloud`` and keyed) in front of ``on_device``.
 
-    ``moving``: whether she has motors, so a move among her words gets a pause to be made in.
+    ``moving``: she has motors, so moves among her words get a pause.
     """
 
     def finished(tts: TextToSpeech) -> TextToSpeech:
@@ -207,14 +177,14 @@ def build_voice(
     backup = LevelledVoice(on_device, volume=config.tts.volume)
     api = connect_cloud_voice(config) if cloud else None
     if api is None:
-        return Voice(finished(backup), on_device, name)
+        return Voice(finished(backup), name)
     settings = config.tts.cloud
     speechify = SpeechifySpeech(
         api,
         voice_id=settings.voice_id,
         model=settings.model,
         sample_rate=on_device.sample_rate,
-        slower=pitch_ratio(config.tts.goose_voice),  # as the on-device voice is
+        slower=pitch_ratio(config.tts.goose_voice),  # matches the on-device voice
         timeout_s=settings.timeout_s,
     )
     fallback = FallbackVoice(
@@ -224,17 +194,13 @@ def build_voice(
         rest_s=settings.rest_s,
     )
     name = f"Speechify {settings.voice_id}, backed by {name}"
-    return Voice(finished(fallback), on_device, name, speechify, api, fallback)
+    return Voice(finished(fallback), name, api, fallback)
 
 
 async def open_voice(
     config: Config, stack: AsyncExitStack, *, cloud: bool = True, moving: bool = False
 ) -> Voice:
-    """Load and warm up the on-device voice, then put the cloud voice (if set up) in front.
-
-    ``moving``: whether she has motors to make moves with (:func:`start_motion`). Closed
-    with ``stack``.
-    """
+    """Load and warm up the on-device voice, then :func:`build_voice`. Closed with ``stack``."""
     on_device = await asyncio.to_thread(load_on_device_voice, config)
     stack.callback(on_device.close)
     await asyncio.to_thread(on_device.warm_up)
@@ -250,7 +216,7 @@ async def open_voice(
 def open_speaker(
     config: Config, sample_rate: int, listener: PlaybackListener | None = None
 ) -> SoundDeviceSpeaker:
-    """Her speaker. It opens the sound card itself, when there is something to play."""
+    """The speaker opens the sound card lazily, when there is something to play."""
     audio = config.audio
     return SoundDeviceSpeaker(
         sample_rate=sample_rate,
@@ -277,10 +243,7 @@ def open_microphone(config: Config, *, max_seconds: float) -> SoundDeviceMicroph
 
 
 def open_motors(config: Config) -> L293d:
-    """Claim the motor driver's PWM channels and GPIO lines, with both motors still.
-
-    Blocking: it may wait a moment for udev to make a newly exported PWM channel writable.
-    """
+    """Claim the PWM channels and GPIO lines, motors still. Blocking: may wait for udev."""
     settings = config.motors
     return open_l293d(
         pwm_chip=settings.pwm_chip,
@@ -302,7 +265,7 @@ def open_motors(config: Config) -> L293d:
 
 
 async def start_motion(config: Config, stack: AsyncExitStack) -> Puppeteer | None:
-    """Lucy's Puppeteer, or None if she has no working motors. Closed with ``stack``."""
+    """Puppeteer, or None without working motors. Closed with ``stack``."""
     if not config.motors.enabled:
         return None
     try:
@@ -350,7 +313,7 @@ def build_power(config: Config) -> PowerControl:
 
 
 def open_logbook(config: Config, stack: AsyncExitStack) -> Logbook:
-    """Lucy's logbook. Nothing is read or written until a turn ends. Closed with ``stack``."""
+    """Opened lazily, when a turn ends. Closed with ``stack``."""
     logbook = Logbook(config.logbook.database, keep_days=config.logbook.keep_days)
     stack.callback(logbook.close)
     return logbook

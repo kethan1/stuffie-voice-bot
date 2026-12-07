@@ -1,30 +1,14 @@
-"""On-device text-to-speech with Piper (VITS models on onnxruntime).
+"""On-device TTS with Piper (VITS on onnxruntime): the offline fallback voice.
 
-Lucy normally speaks with her natural cloud voice
-(:mod:`lucy.adapters.speechify_tts`). Piper is the voice that never fails: it
-needs no network, key, or quota, so it speaks whenever the cloud voice cannot,
-and it is Lucy's only voice when no cloud voice is set up. It is loaded and
-warmed up at start-up so it is ready the moment it is needed.
+Used when the cloud voice (:mod:`lucy.adapters.speechify_tts`) fails or isn't set up; loaded
+and warmed at start-up. Pi 4 tuning:
 
-Tuning for a Raspberry Pi 4 (4 x Cortex-A72):
-
-* The onnxruntime session is built here rather than by ``PiperVoice.load`` so
-  we control its options: ``threads`` intra-op threads (default 3, leaving a
-  core for audio and the event loop) and, importantly for power,
-  ``allow_spinning=0``. By default onnxruntime's worker threads busy-wait
-  after each inference, which keeps every core hot and burns power between
-  sentences.
-* One dedicated worker thread serialises synthesis, so sentences never fight
-  each other for cores. onnxruntime releases the GIL, so the event loop keeps
-  running.
-* :meth:`warm_up` runs one inference at start-up so the first real sentence
-  does not pay for memory-arena allocation and kernel selection.
-
-Pace. Lucy's goose voice (:mod:`lucy.core.goose_voice`) raises the pitch of whatever it
-is given, which also speeds it up, so the voice has to speak that much more slowly first
-(``slower``). Piper's ``length_scale`` does slow it down, but by less than the number
-says, because the short gaps Piper puts between sounds do not stretch. :data:`_PACE` is
-what it really does, so ``slower`` can be exact.
+* Session built here (not ``PiperVoice.load``) to set ``threads`` (default 3, a core left for
+  audio) and ``allow_spinning=0``: otherwise workers busy-wait and burn power between sentences.
+* One worker thread serialises synthesis; onnxruntime releases the GIL.
+* :meth:`warm_up` pays arena allocation and kernel selection before the first real sentence.
+* The goose filter's pitch-up also speeds speech, so Piper pre-slows by ``slower``.
+  ``length_scale`` slows less than its value (gaps don't stretch); :data:`_PACE` maps it.
 """
 
 import asyncio
@@ -43,9 +27,8 @@ from lucy.core.errors import ConfigError
 
 log = logging.getLogger(__name__)
 
-# (length_scale, how many times longer the speech really is), measured over seven sentences
-# with en_US-lessac-medium, the voice Lucy ships with. Other Piper voices differ by a few
-# percent.
+# (length_scale, actual length factor), measured over 7 sentences with en_US-lessac-medium;
+# other voices differ by a few percent.
 _PACE = (
     (0.7, 0.77),
     (0.8, 0.875),
@@ -62,7 +45,7 @@ _PACE = (
 
 
 def slowed_length_scale(length_scale: float, slower: float) -> float:
-    """The length scale at which Piper speaks ``slower`` times as slowly as at ``length_scale``."""
+    """The length scale that is ``slower`` times as slow as ``length_scale``."""
     if slower == 1.0:
         return length_scale
     scales, lengths = zip(*_PACE, strict=True)
@@ -121,20 +104,19 @@ class PiperSpeech:
         return int(self._voice.config.sample_rate)
 
     async def stream(self, text: str) -> AsyncGenerator[Pcm, None]:
-        """One part per call: Piper renders a sentence in a fraction of its spoken length."""
+        """One part per call: Piper renders faster than real time."""
         loop = asyncio.get_running_loop()
         yield await loop.run_in_executor(self._executor, self.render, text)
 
     def render(self, text: str) -> Pcm:
-        """Synthesise synchronously (used by the worker thread and by CLI tools)."""
+        """Synthesise synchronously (worker thread, or warm-up)."""
         audio = b"".join(
             chunk.audio_int16_bytes for chunk in self._voice.synthesize(text, self._synthesis)
         )
         return Pcm(audio, self.sample_rate)
 
     def slowed(self, slower: float) -> "PiperSpeech":
-        """This voice speaking ``slower`` times as slowly: the same loaded model and worker
-        thread, so it costs nothing, and closing either closes both."""
+        """A ``slower`` copy sharing model and worker (free; closing either closes both)."""
         voice = copy.copy(self)
         voice._synthesis = replace(
             self._synthesis, length_scale=slowed_length_scale(self._length_scale, slower)

@@ -1,16 +1,14 @@
-# Lucy on a laptop, for development: `make run` (see README.md, "Running Lucy on a laptop").
-#
-# Only the settings that differ on a laptop are here. Everything else is the same as on
-# the Pi (deploy/config.toml documents every key). Relative paths are relative to this file.
-# API keys go in a gitignored .env file (GROQ_API_KEY=..., and SPEECHIFY_API_KEY=... for Lucy's
-# natural voice) or the environment.
+# Lucy on a laptop: `make run` (README.md, "Running Lucy on a laptop").
+# Only what differs from the Pi; deploy/config.toml documents every key. Relative paths are
+# relative to this file. API keys: GROQ_API_KEY and SPEECHIFY_API_KEY in the environment or
+# a gitignored .env.
 
 [tts]
 voice = "voices/en_US-lessac-medium.onnx"   # `make voice` downloads it
 
 [audio]
-# "" = the laptop's default microphone and speakers. To pick others, list them with
-# `uv run python -m sounddevice` and put a name (or part of one) or an index here.
+# "" = default devices. Others: a name (or part of one) or index from
+# `uv run python -m sounddevice`.
 input_device = ""
 output_device = ""
 
@@ -22,8 +20,8 @@ manage_cpu_governor = false    # leave the laptop's own power management alone
 manage_wifi = false
 
 [turn]
-log_transcripts = true         # show what Lucy heard and what the model replied (in your own terminal)
+log_transcripts = true         # log what Lucy heard and replied
 
 [logbook]
-database = "logbook.db"        # beside this file, and gitignored; `make setup` shows what is in it
+database = "logbook.db"        # gitignored; `make setup` shows it
 

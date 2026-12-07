@@ -187,10 +187,10 @@ class TestReachability:
         assert not api.reachable()
 
         online = True
-        api.prewarm()  # while down, every press probes, even right after a request
+        api.prewarm()  # while down, every press probes, even just after a request
         assert api._warming is not None
         await api._warming
-        assert api.reachable()  # an error response still proves the service is reachable
+        assert api.reachable()  # any HTTP response proves reachability
         await api.aclose()
 
     async def test_slow_or_broken_answers_do_not_count_as_unreachable(self) -> None:

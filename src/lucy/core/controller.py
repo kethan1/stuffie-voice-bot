@@ -9,15 +9,12 @@
      │  └──── "keep squeezing" hint / stop talking      LISTENING  in)  │
      └──────────────────────────────────────────────────────────────────┘
 
-    tap, tap, hold        → the knock (lucy.core.knock): that turn may ask for
-                            setup mode. So the hint waits tap_gap_s after a tap,
-                            in case the tap is the start of one.
-    after awake_s idle    → DORMANT power profile (Wi-Fi power save on, CPU
-                            powersave, speaker closed so the amp sleeps)
+    tap, tap, hold        → the knock: that turn may ask for setup mode
+                            (so the tap hint waits tap_gap_s)
+    after awake_s idle    → DORMANT power profile (speaker closed so the amp sleeps)
     after forget_after_s  → conversation memory is cleared
 
-Every handler runs under one lock, so button edges, the recording time limit,
-and the dormant timer can never interleave half-way through each other.
+Every handler runs under one lock so button edges and timers never interleave.
 """
 
 import asyncio
@@ -37,37 +34,33 @@ from lucy.core.metrics import RateBudget, TurnTimer
 from lucy.core.phrases import Phrase
 from lucy.core.ports import Button, Indicator, Microphone, PowerControl, Prewarmable, Speaker
 from lucy.core.tasks import BackgroundTasks, detach
-from lucy.core.types import PowerMode, Status
+from lucy.core.types import PowerMode, Status, ranged
 
 log = logging.getLogger(__name__)
 
 
 class Responder(Protocol):
-    """What the controller needs from the turn pipeline (see :class:`TurnPipeline`)."""
-
     async def respond(self, recording: Pcm, timer: TurnTimer, *, knocked: bool = False) -> None: ...
 
-    async def say(self, phrase: Phrase, *, status: Status = Status.SPEAKING) -> None: ...
+    async def say(self, phrase: Phrase) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
 class SessionSettings:
     tap_max_s: float = 0.3
-    """A press shorter than this is a tap: it stops Lucy talking, or prompts a hint."""
+    """Seconds; a shorter press is a tap (stops Lucy talking, or prompts a hint)."""
     tap_gap_s: float = 0.7
-    """Taps this close together, and a squeeze this soon after them, are one gesture: the
-    knock (lucy.core.knock). The hint after a tap waits this long, in case more follows."""
+    """Max seconds between taps and the squeeze of a knock; the tap hint waits this long."""
     max_record_s: float = 15.0
-    """Recording stops on its own after this long (protects against a stuck button)."""
-    awake_s: float = 45.0
-    """Stay in the fast STANDBY profile this long after a turn before going DORMANT."""
+    """Recording stops after this many seconds (guards against a stuck button)."""
+    awake_s: float = ranged(45.0, 5, 600)
+    """Seconds in STANDBY after a turn before going DORMANT."""
     forget_after_s: float = 300.0
-    """Clear the conversation after this much quiet; the next child starts fresh."""
-    max_turns_per_hour: int = 120
+    """Seconds of quiet before the conversation is cleared."""
+    max_turns_per_hour: int = ranged(120, 0, 1000)
     """0 disables the cap."""
-    earcon_volume: float = 1.0
-    """The chimes when Lucy starts and stops listening: 1 is a little louder than her voice,
-    so they are heard over a busy room. They also follow her volume (lucy.core.volume)."""
+    earcon_volume: float = ranged(1.0, 0, 1.5)
+    """Chime loudness; 1 is a little louder than the voice. Also scaled by the volume."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,8 +70,7 @@ class Earcons:
 
     @classmethod
     def generate(cls, sample_rate: int, *, volume: float = 1.0) -> Self:
-        """Two short rising and falling chimes. The octave overtone makes them bright, which a
-        small speaker plays far louder than a pure tone of the same peak."""
+        """The octave overtone makes them louder on a small speaker than a pure tone."""
         return cls(
             listening=chime(
                 [(587.0, 0.06), (880.0, 0.08)], sample_rate, volume=0.6 * volume, overtone=0.35
@@ -125,16 +117,15 @@ class Controller:
         self._tasks = BackgroundTasks()
         self._press: _Press | None = None
         self._turn: asyncio.Task[None] | None = None
-        self._taps = 0  # taps in a row, each soon after the last
-        self._tapped_at = -math.inf  # when the last of them ended
+        self._taps = 0  # consecutive taps within tap_gap_s
+        self._tapped_at = -math.inf
         self._record_limit: asyncio.TimerHandle | None = None
         self._hint_timer: asyncio.TimerHandle | None = None
         self._dormant_timer: asyncio.TimerHandle | None = None
         self._forget_timer: asyncio.TimerHandle | None = None
 
     async def run(self, button: Button) -> None:
-        """Greet, then handle button events until the button iterator ends or the task is
-        cancelled."""
+        """Greet, then handle button events until they end or the task is cancelled."""
         self._start_turn(self._pipeline.say(Phrase.GREETING))
         async for event in button.events():
             if event.pressed:
@@ -164,7 +155,7 @@ class Controller:
             if self._press is not None:
                 return
             if at - self._tapped_at > self._settings.tap_gap_s:
-                self._taps = 0  # too long after the last tap to belong with it
+                self._taps = 0
             self._cancel_timers()
             interrupted = await self._interrupt()
             self._tasks.spawn(self._power.apply(PowerMode.ACTIVE), "power-active")
@@ -174,7 +165,7 @@ class Controller:
                 await self._mic.start()
             except AudioDeviceError:
                 log.exception("could not start the microphone")
-                self._start_turn(self._pipeline.say(Phrase.NEEDS_HELP, status=Status.ERROR))
+                self._start_turn(self._pipeline.say(Phrase.NEEDS_HELP))
                 return
             self._press = _Press(at, interrupted)
             self._indicator.show(Status.LISTENING)
@@ -194,7 +185,7 @@ class Controller:
                 recording = await self._mic.stop()
             except AudioDeviceError:
                 log.exception("could not read the microphone")
-                self._start_turn(self._pipeline.say(Phrase.NEEDS_HELP, status=Status.ERROR))
+                self._start_turn(self._pipeline.say(Phrase.NEEDS_HELP))
                 return
 
             if at - press.at < self._settings.tap_max_s:
@@ -204,7 +195,7 @@ class Controller:
                     log.info("tap: stopped talking")
                     self._settle()
                 else:
-                    # She explains how to talk to her, unless this tap starts a knock.
+                    # Hint after tap_gap_s, unless this tap starts a knock.
                     self._indicator.show(Status.IDLE)
                     self._hint_timer = asyncio.get_running_loop().call_later(
                         self._settings.tap_gap_s, self._hint
@@ -224,7 +215,6 @@ class Controller:
             self._start_turn(self._pipeline.respond(recording, timer, knocked=knocked))
 
     def _hint(self) -> None:
-        """A tap was not the start of a knock after all: explain how to talk to her."""
         if not self.busy:
             self._start_turn(self._pipeline.say(Phrase.HOLD_TO_TALK))
 
@@ -248,7 +238,7 @@ class Controller:
         self._settle()
 
     async def _interrupt(self) -> bool:
-        """Stop talking and cancel any turn in flight. True if anything was interrupted."""
+        """Stop talking and cancel any turn in flight; True if anything was interrupted."""
         was_playing = self._speaker.stop()
         task, self._turn = self._turn, None
         if task is None or task.done():
@@ -258,7 +248,6 @@ class Controller:
         return True
 
     def _settle(self) -> None:
-        """A turn ended: show idle, stay responsive for a while, then doze."""
         if self._press is not None:
             return
         self._indicator.show(Status.IDLE)
@@ -284,7 +273,7 @@ class Controller:
             return
         if len(self._conversation):
             log.info("conversation forgotten after %.0fs of quiet", self._settings.forget_after_s)
-        # Even with nothing remembered: whatever is said next belongs to a new conversation.
+        # Even when empty: bumps the era, so the next turn is a new conversation.
         self._conversation.clear()
 
     def _cancel_timers(self) -> None:

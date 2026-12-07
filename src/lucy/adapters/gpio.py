@@ -1,12 +1,8 @@
-"""The push-to-talk button, and output lines, on the GPIO character device (libgpiod v2).
+"""Push-to-talk button and output lines via the GPIO character device (libgpiod v2).
 
-There are no polling loops and no helper threads. The kernel timestamps
-each button edge, applies the debounce period itself, and wakes the asyncio
-event loop through the line request's file descriptor (``loop.add_reader``).
-Between presses the process is fully asleep, which matters for battery life.
-
-``RPi.GPIO`` and the sysfs GPIO interface are deprecated. libgpiod is the
-supported interface on current Raspberry Pi OS kernels (and on the Pi 5).
+* No polling or threads: the kernel timestamps and debounces edges and wakes the event loop
+  via the request fd, so the process sleeps between presses (battery).
+* libgpiod, not the deprecated ``RPi.GPIO``/sysfs GPIO, is supported on current Pi OS and Pi 5.
 """
 
 import asyncio
@@ -37,7 +33,7 @@ class GpioButton:
         settings = gpiod.LineSettings(
             direction=Direction.INPUT,
             edge_detection=Edge.BOTH,
-            # Wire the button between the pin and ground; the internal pull-up does the rest.
+            # Button wired between pin and ground; the internal pull-up does the rest.
             bias=Bias.PULL_UP if self._active_low else Bias.PULL_DOWN,
             active_low=self._active_low,
             debounce_period=self._debounce,
@@ -52,10 +48,7 @@ class GpioButton:
             ) from error
 
     async def held(self, seconds: float) -> bool:
-        """True if the button is pressed now and stays pressed for ``seconds`` more.
-
-        The wake-up gesture for setup mode: a grown-up holds Lucy's wing while she starts.
-        """
+        """True if pressed now and held ``seconds`` more (the setup-mode wake-up gesture)."""
         import gpiod
 
         request = self._request()
@@ -88,7 +81,7 @@ class GpioButton:
         request = self._request()
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[ButtonEvent] = asyncio.Queue()
-        # Logical value (active_low already applied): True means pressed.
+        # Logical value (active_low applied): True means pressed.
         state = {"pressed": request.get_value(self._line) == gpiod.line.Value.ACTIVE}
         if state["pressed"]:
             log.warning("button is held at start-up; waiting for it to be released")
@@ -96,7 +89,7 @@ class GpioButton:
         def on_readable() -> None:
             for event in request.read_edge_events():
                 pressed = event.event_type is event.Type.RISING_EDGE
-                if pressed != state["pressed"]:  # drop duplicate edges that survive debounce
+                if pressed != state["pressed"]:  # drop duplicate edges surviving debounce
                     state["pressed"] = pressed
                     queue.put_nowait(ButtonEvent(pressed, event.timestamp_ns / 1e9))
 
@@ -111,9 +104,9 @@ class GpioButton:
 
 
 class GpioOutput:
-    """A single output line (a motor driver input), starting off."""
+    """One output line (a motor driver input), starting off."""
 
-    def __init__(self, chip: str, line: int, *, consumer: str, active_low: bool = False) -> None:
+    def __init__(self, chip: str, line: int, *, consumer: str) -> None:
         import gpiod
         from gpiod.line import Direction, Value
 
@@ -125,9 +118,7 @@ class GpioOutput:
                 consumer=consumer,
                 config={
                     line: gpiod.LineSettings(
-                        direction=Direction.OUTPUT,
-                        active_low=active_low,
-                        output_value=Value.INACTIVE,
+                        direction=Direction.OUTPUT, output_value=Value.INACTIVE
                     )
                 },
             )

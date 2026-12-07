@@ -1,9 +1,7 @@
-"""Minimal systemd integration: readiness, status, and the watchdog (no dependencies).
+"""Dependency-free sd_notify: readiness, status and watchdog.
 
-With ``Type=notify``, systemd considers Lucy started only once the voice is
-loaded and warmed up. With ``WatchdogSec=``, the event loop must ping
-regularly or systemd restarts the service. A wedged loop (deadlock, stuck
-driver call) therefore heals itself instead of leaving a silent toy.
+``Type=notify`` marks Lucy started once the voice is warm; ``WatchdogSec=`` restarts a
+wedged event loop instead of leaving a silent toy.
 """
 
 import asyncio
@@ -28,10 +26,6 @@ class SystemdNotifier:
             int(watchdog_usec) / 1e6 / 2 if enabled and watchdog_usec else None
         )
 
-    @property
-    def enabled(self) -> bool:
-        return self._address is not None
-
     def notify(self, *fields: str) -> None:
         if self._address is None:
             return
@@ -52,7 +46,7 @@ class SystemdNotifier:
         self.notify("STOPPING=1")
 
     async def watchdog(self) -> None:
-        """Ping the watchdog from the event loop, at half the configured timeout."""
+        """Ping the watchdog at half its timeout."""
         if self.watchdog_interval_s is None:
             return
         while True:

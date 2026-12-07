@@ -9,11 +9,9 @@ log = logging.getLogger(__name__)
 
 
 async def run_together(*coroutines: Coroutine[Any, Any, None]) -> None:
-    """Run coroutines concurrently; if one fails, cancel the others and re-raise its error.
+    """Run coroutines concurrently; if one fails, cancel the rest and re-raise its error.
 
-    Unlike a bare :class:`asyncio.TaskGroup`, the original exception is raised
-    rather than an :class:`ExceptionGroup`, so callers can use ordinary
-    ``except`` clauses.
+    Raises the original exception, not an :class:`ExceptionGroup`.
     """
     try:
         async with asyncio.TaskGroup() as group:
@@ -33,7 +31,7 @@ def _first_failure(group: BaseExceptionGroup[BaseException]) -> BaseException:
 
 
 def detach(future: asyncio.Future[Any]) -> None:
-    """Let a future we will never await finish quietly (no "exception was never retrieved")."""
+    """Silence "exception was never retrieved" for a future that is never awaited."""
     future.add_done_callback(lambda done: done.cancelled() or done.exception())
 
 

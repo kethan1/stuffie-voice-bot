@@ -28,8 +28,7 @@ class Recording:
 
 
 def speech_like_noise(seconds: float = 2.0, dbfs: float = -18.0) -> np.ndarray:
-    """Noise with the long-term spectrum of Lucy's voices: the same power in each octave
-    from 100 Hz to 800 Hz, and 4 dB less per octave above that."""
+    """Noise with Lucy's long-term spectrum: flat per octave 100-800 Hz, -4 dB/octave above."""
     rng = np.random.default_rng(1)
     frames = round(seconds * RATE)
     freqs = np.maximum(np.fft.rfftfreq(frames, 1 / RATE), 1.0)
@@ -40,7 +39,7 @@ def speech_like_noise(seconds: float = 2.0, dbfs: float = -18.0) -> np.ndarray:
 
 
 def voice_like_tone(pitch_hz: float, seconds: float = 1.0, level: float = 0.2) -> np.ndarray:
-    """A steady voiced sound: a fundamental and its overtones, each weaker than the last."""
+    """A fundamental with falling overtones."""
     t = np.arange(round(seconds * RATE)) / RATE
     tone = sum(np.sin(2 * np.pi * k * pitch_hz * t + k) / k for k in range(1, 9))
     return level * tone / np.abs(tone).max()
@@ -91,18 +90,16 @@ def test_gives_her_a_gooses_resonances_and_drops_the_chest_tones() -> None:
 
 
 def test_her_resonances_ring_after_a_sound_not_before_it() -> None:
-    """Minimum phase, like a real windpipe. (A linear-phase filter this long would answer a
-    click 6 ms late, with half its ringing ahead of it, which smears consonants.)"""
+    """Minimum phase: linear phase would ring before each click and smear consonants."""
     taps = design_filter(RATE, 1.0)
     energy = np.cumsum(taps**2) / np.sum(taps**2)
-    assert energy[round(0.002 * RATE)] > 0.99  # nearly all of it within 2 ms of the click
-    assert np.argmax(np.abs(taps)) < round(0.0005 * RATE)  # and the click itself comes first
-    assert abs(taps[-1]) < 1e-6  # nothing left to cut off at the end
+    assert energy[round(0.002 * RATE)] > 0.99  # within 2 ms
+    assert np.argmax(np.abs(taps)) < round(0.0005 * RATE)  # peak first
+    assert abs(taps[-1]) < 1e-6  # nothing truncated
 
 
 @pytest.mark.parametrize("strength", [0.3, 0.7, 1.0])
 def test_the_filter_is_as_designed_despite_its_phase(strength: float) -> None:
-    """The dip it should have between the ring and the edge is there, at the right place."""
     taps = design_filter(RATE, strength)
     heard = np.fft.rfftfreq(8192, 1 / RATE) * pitch_ratio(strength)
     gain = 20 * np.log10(np.abs(np.fft.rfft(taps, 8192)))
@@ -125,8 +122,6 @@ def test_loud_speech_is_rounded_off_not_clipped() -> None:
 
 
 def test_speech_at_her_usual_level_has_room_for_the_resonances() -> None:
-    """At the level her voices arrive at (lucy.core.levelling), the limiter is barely
-    touched even at full strength. That is what lets her be this much of a goose."""
     out = goosify(speech_like_noise(dbfs=SPEECH_DBFS), 1.0)
     assert np.mean(np.abs(out) > 0.85) < 0.001
 
@@ -145,14 +140,13 @@ class TestRasp:
 
     @staticmethod
     def voice(period: int, seconds: float = 1.0) -> np.ndarray:
-        """A voiced sound whose every cycle is exactly ``period`` samples long."""
         return voice_like_tone(RATE / period, seconds)
 
     @staticmethod
     def alternation(samples: np.ndarray, period: int, start_s: float, end_s: float) -> float:
-        """How unequal neighbouring cycles are, from 0 (all alike) towards 1: the rasp's depth.
+        """Rasp depth: inequality of neighbouring cycles, 0 (alike) towards 1.
 
-        (Wherever in the cycle the rasp switches: the cut into cycles that shows it best.)
+        Uses the cycle alignment that shows it best.
         """
         first = round(start_s * RATE / period) * period
         cycles = (round(end_s * RATE) - first) // (2 * period) * 2 - 2
@@ -175,7 +169,7 @@ class TestRasp:
         phrase = np.concatenate((np.zeros(50 * 100), self.voice(100, 1.6)))
         out = Rasp(RATE, 0.7).process(phrase)
         starting = self.alternation(out, 100, 0.24, 0.32)  # her first 100 ms
-        later = self.alternation(out, 100, 0.55, 1.8)  # a whole sway of the steady rasp
+        later = self.alternation(out, 100, 0.55, 1.8)  # a whole sway period
         assert starting > 0.18
         assert 0.05 < later < starting / 2
 
@@ -197,9 +191,9 @@ async def test_a_voice_through_it_streams_part_by_part() -> None:
     speech = speech_like_noise(1.0)
     voice = GooseVoice(Recording(speech), 0.7)
     parts = [part async for part in voice.stream("Hello!")]
-    assert len(parts) >= 10  # streamed as it came, not held back
+    assert len(parts) >= 10  # not held back
     joined = await render(voice, "Hello!")
-    heard = Pcm.from_float(speech, RATE).samples() / 32768.0  # as the voice hands it over
+    heard = Pcm.from_float(speech, RATE).samples() / 32768.0  # quantised like the voice
     expected = Pcm.from_float(goosify(heard, 0.7), RATE)
     assert np.abs(joined.samples().astype(int) - expected.samples().astype(int)).max() <= 1
 

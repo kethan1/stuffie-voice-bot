@@ -1,4 +1,4 @@
-"""The L293D motor driver, its configuration, and its assembly, on a fake sysfs tree."""
+"""L293D motor driver, config and assembly, on a fake sysfs tree."""
 
 import threading
 import time
@@ -32,7 +32,7 @@ class FakePwm:
 
 
 class FakeLine:
-    """Stands in for GpioOutput; records each level it is set to."""
+    """Fake GpioOutput recording each level."""
 
     claimed: ClassVar[list["FakeLine"]] = []
 
@@ -61,7 +61,7 @@ class FakeLine:
 
 
 def pwm_chip(root: Path, channels: int = 2, *, exported: bool = True) -> Path:
-    """A sysfs PWM chip, with each channel's files as the kernel shows them after export."""
+    """Fake sysfs PWM chip, channels as the kernel shows them after export."""
     chip = root / "pwmchip0"
     chip.mkdir()
     (chip / "export").write_text("")
@@ -108,7 +108,7 @@ class TestSysfsPwm:
 
     def test_exports_the_channel_and_waits_for_udev(self, tmp_path: Path) -> None:
         chip = pwm_chip(tmp_path, exported=False)
-        # The kernel makes pwm0 at once; udev makes it writable for the gpio group a bit later.
+        # The kernel creates pwm0 at once; udev makes it gpio-writable a bit later.
         later = threading.Timer(0.05, export_channel, (chip, 0))
         later.start()
         started = time.monotonic()
@@ -145,21 +145,21 @@ class TestHBridge:
     def test_follows_the_l293d_truth_table(self) -> None:
         bridge, events = self.bridge()
         events.clear()
-        bridge.drive(0.5)  # forward: 1A high, 2A low, the enable pin at the power
+        bridge.drive(0.5)  # forward: 1A high, 2A low, EN at power
         assert events[-3:] == ["1A high", "2A low", "EN 0.5"]
         events.clear()
-        bridge.drive(0.3)  # the same way: only the enable pin changes
-        bridge.drive(0.0)  # coast: the enable pin low, the inputs kept
+        bridge.drive(0.3)  # same way: only EN changes
+        bridge.drive(0.0)  # coast: EN low, inputs kept
         assert events == ["EN 0.3", "EN 0"]
         events.clear()
-        bridge.drive(-0.25)  # reverse: 1A low, 2A high, the enable pin at |power|
+        bridge.drive(-0.25)  # reverse: 1A low, 2A high, EN at |power|
         assert events[-3:] == ["1A low", "2A high", "EN 0.25"]
         events.clear()
         bridge.drive(-3.0)  # clamped to full reverse
         assert events == ["EN 1"]
 
     def test_takes_the_numpy_powers_the_beak_is_given(self) -> None:
-        # The beak's power comes from the loudness of the sound, as a NumPy scalar.
+        # The beak's power is a NumPy scalar from the sound's loudness.
         bridge, events = self.bridge()
         events.clear()
         bridge.drive(np.float64(0.5))
@@ -169,7 +169,7 @@ class TestHBridge:
         assert events == ["EN 0", "1A low", "2A high", "EN 0.5"]
 
     def test_turns_the_outputs_off_before_changing_direction(self) -> None:
-        # Both inputs at the same level with the enable pin high would brake the motor.
+        # Matching inputs with EN high would brake the motor.
         bridge, events = self.bridge()
         bridge.drive(0.8)
         events.clear()

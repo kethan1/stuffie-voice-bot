@@ -1,12 +1,9 @@
-"""Lucy's setup Wi-Fi: its name and password, and the card a grown-up scans to join it.
+"""Lucy's setup Wi-Fi name and password, and the card a grown-up scans to join it.
 
-Each goose gets her own name (``Lucy-Setup-4821``) and password, made once by
-``lucy setup-card`` (the installer runs it) and kept root-only in
-``/etc/lucy/setup-hotspot.toml``. The card is printed and sewn inside the zipper, where only
-grown-ups go: whoever has it can change Lucy's settings, so children cannot, even if one
-holds her wing while she wakes up or finds out how to ask for setup mode
-(:mod:`lucy.core.knock`). The QR code on it joins the Wi-Fi in one scan, and the phone then
-opens the settings page by itself.
+- Per-goose SSID (``Lucy-Setup-4821``) and password, made once by ``lucy setup-card`` (the
+  installer runs it) and kept root-only in ``/etc/lucy/setup-hotspot.toml``.
+- The card is the access control: sewn inside the zipper, so a child who triggers setup mode
+  still cannot join. Its QR code joins in one scan; the phone then opens the page itself.
 """
 
 import html
@@ -87,7 +84,7 @@ def _qr(hotspot: Hotspot) -> segno.QRCode:
 
 
 def card_text(hotspot: Hotspot) -> str:
-    """The card for a terminal: the QR code in block characters, then the details."""
+    """The card for a terminal: a block-character QR code, then the details."""
     qr = io.StringIO()
     _qr(hotspot).terminal(out=qr, compact=True, border=2)
     lines = [
@@ -101,7 +98,7 @@ def card_text(hotspot: Hotspot) -> str:
 
 
 def card_html(hotspot: Hotspot) -> str:
-    """A printable card: cut it out, laminate it, and sew it inside Lucy's zipper."""
+    """The printable card, as HTML."""
     svg = _qr(hotspot).svg_inline(scale=5, border=2, dark="#000", light="#fff")
     ssid, password, url = (
         html.escape(text) for text in (hotspot.ssid, hotspot.password, hotspot.url)

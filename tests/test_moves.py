@@ -1,5 +1,4 @@
-"""Moves Lucy makes on purpose (lucy.core.moves): from a stage direction in a reply to a
-pause in her speech that is cued as the move."""
+"""Stage directions in replies become cued pauses (lucy.core.moves)."""
 
 import pytest
 
@@ -46,7 +45,7 @@ class TestScript:
             ("*snaps beak*", Move.SNAP),
             ("*clacks her beak*", Move.SNAP),
             ("*opens beak wide*", Move.OPEN),
-            ("*opens wings and flaps*", Move.FLAP),  # her wings do not open: the flap is hers
+            ("*opens wings and flaps*", Move.FLAP),  # not OPEN: that is only for her beak
         ],
     )
     def test_however_the_model_words_it(self, direction: str, move: Move) -> None:
@@ -118,7 +117,7 @@ class TestSplitting:
         assert split_script("*open*") == [Move.OPEN]
 
     def test_a_script_reads_back_whatever_was_cleaned_out_of_it(self) -> None:
-        """After cleaning, a move may touch the word before it. It is still a move."""
+        """Cleaning can leave a move touching the previous word."""
         assert split_script(to_script("Hello \U0001f642 *bobs*")) == ["Hello", Move.BOB]
 
     def test_what_a_script_says_out_loud(self) -> None:

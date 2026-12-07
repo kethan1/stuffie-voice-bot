@@ -63,12 +63,11 @@ class TestSpeechLevel:
         assert level.speech_s == pytest.approx(1.0, abs=0.03)
 
     def test_pauses_do_not_count(self) -> None:
-        """A voice that pauses a lot is as loud, when it speaks, as one that does not."""
         level = SpeechLevel()
         for _ in range(4):
             level.hear(tone(0.3, RATE, dbfs=-14.0))
             level.hear(pause(0.5))
-            level.hear(hiss(0.4, dbfs=-50.0))  # breath between words is not speech either
+            level.hear(hiss(0.4, dbfs=-50.0))  # breath is not speech either
         assert level.dbfs == pytest.approx(-14.0, abs=0.5)
         assert level.speech_s == pytest.approx(1.2, abs=0.05)
 
@@ -110,23 +109,22 @@ class TestLevelledVoice:
         voice = LevelledVoice(raw)
         stream = voice.stream("Honk!")
         first = await anext(stream)
-        assert raw.handed_over == 20  # the whole utterance was heard first
+        assert raw.handed_over == 20
         assert level_dbfs(first) == pytest.approx(SPEECH_DBFS, abs=0.5)
         await stream.aclose()
 
     async def test_a_known_voice_streams_as_it_comes(self) -> None:
         raw = speaking(-10.0)
         voice = LevelledVoice(raw)
-        await render(voice, "Honk!")  # two seconds of it: enough to know its level
+        await render(voice, "Honk!")  # 2 s: enough to know its level
         raw.handed_over = 0
         stream = voice.stream("Honk!")
         first = await anext(stream)
-        assert raw.handed_over == 1  # passed on at once, not held back
+        assert raw.handed_over == 1
         assert level_dbfs(first) == pytest.approx(SPEECH_DBFS, abs=0.5)
         await stream.aclose()
 
     async def test_a_short_first_line_does_not_settle_the_level(self) -> None:
-        """One short word says little about a voice: it keeps listening until it is sure."""
         raw = Voice([tone(0.1, RATE, dbfs=-14.0)] * 5)  # half a second
         voice = LevelledVoice(raw)
         await render(voice, "Eight.")
@@ -137,7 +135,6 @@ class TestLevelledVoice:
         await stream.aclose()
 
     async def test_loud_and_soft_syllables_keep_their_difference(self) -> None:
-        """One gain for a whole utterance: it sets her level, it does not ride the volume."""
         raw = Voice([tone(0.5, RATE, dbfs=-10.0), tone(0.5, RATE, dbfs=-20.0)] * 3)
         voice = LevelledVoice(raw)
         await render(voice, "Honk!")
@@ -146,15 +143,14 @@ class TestLevelledVoice:
         assert level_dbfs(parts[2]) == pytest.approx(level_dbfs(parts[0]), abs=0.1)
 
     async def test_a_quiet_voice_is_turned_up_without_clipping(self) -> None:
-        """Its peaks are rounded off below full scale, not flattened against it."""
         spiky = np.zeros(RATE)
-        spiky[::200] = 0.4  # peaks far above its level: turned up, both kinds would
-        spiky[100::200] = 0.5  # pass full scale
+        spiky[::200] = 0.4  # once turned up, both peaks would pass full scale
+        spiky[100::200] = 0.5
         voice = LevelledVoice(Voice([Pcm.from_float(spiky, RATE)] * 2))
         out = (await render(voice, "Honk!")).samples()
         assert level_dbfs(Pcm.from_float(spiky, RATE)) < SPEECH_DBFS - 6  # so it was turned up
         lower, higher = int(out[0]), int(out[100])
-        assert 0.85 * 32768 < lower < higher < 32767  # squeezed in, and still not alike
+        assert 0.85 * 32768 < lower < higher < 32767  # limited, yet still distinct
 
     async def test_keeps_the_cues(self) -> None:
         honk = tone(1.0, RATE, dbfs=-9.0).cued(CueKind.HONK)
@@ -172,5 +168,5 @@ class TestLevelledVoice:
         backup = LevelledVoice(speaking(-20.0))
         voice = FallbackVoice(failing, backup)
         out = await render(voice, "Honk!")
-        assert out.duration == pytest.approx(2.0)  # the backup's sentence, and only that
+        assert out.duration == pytest.approx(2.0)  # only the backup's sentence
         assert level_dbfs(out) == pytest.approx(SPEECH_DBFS, abs=0.5)

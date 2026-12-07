@@ -1,29 +1,14 @@
 """On-device safety screens: what a child said, and what Lucy is about to say.
 
-Groq's hosted guard model (Llama Guard 4) was retired in 2026 and its
-replacement is a preview model with a 3-requests-per-minute free tier, so a
-cloud moderator cannot sit in front of every turn. Lucy layers safety instead:
+On-device because Groq's guard model allows only 3 requests a minute.
 
-1. :class:`SafetyScreen` checks what a child said before it reaches the
-   language model, locally and in microseconds. Signs that a child may be hurt
-   or unsafe get a caring script that points to a trusted grown-up; requests
-   that could hurt someone, private details, and grown-up topics get fixed
-   replies of their own. None of those words ever leave the Pi.
-2. The system prompt (see :mod:`lucy.persona`) keeps every other answer
-   age-appropriate, and gpt-oss models are themselves safety-trained.
-3. :class:`ReplyFilter` checks every sentence of Lucy's reply before any voice
-   sees it, for words and phrases she must never say, however they are
-   disguised: spelled out ("S. H. I. T."), censored ("f***"), in leetspeak
-   ("sh!t"), backwards ("kcuf"), stretched ("shiiit", "shitt"), with look-alike
-   letters or accents.
-4. :class:`NoteScreen` checks the notes Lucy keeps about a conversation
-   (:mod:`lucy.core.notes`) before they join her prompt: they must pass both
-   screens above, and must not read like rules for her.
+1. :class:`SafetyScreen`: the child's words, before the model sees them.
+2. :class:`ReplyFilter`: each reply sentence, including disguised words
+   (spelled out, censored, leetspeak, backwards, stretched, look-alike letters).
+3. :class:`NoteScreen`: conversation notes, before they join the prompt.
 
-False positives are acceptable by design: every scripted reply is kind and
-harmless even when the child meant something innocent. Each pattern is
-written against the innocent questions it must let through (see the tests),
-because a Lucy who refuses ordinary questions is a Lucy nobody talks to.
+False positives are fine (every scripted reply is kind), but each pattern must
+let through the innocent questions in the tests.
 """
 
 import logging
@@ -31,7 +16,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping
 
-from lucy.core.ports import Moderator, ReplyScreen
+from lucy.core.ports import Screen
 from lucy.core.types import ALLOWED, Assessment, Concern
 
 log = logging.getLogger(__name__)
@@ -40,7 +25,7 @@ log = logging.getLogger(__name__)
 # -- Text folding -----------------------------------------------------------------------------
 
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"), None)
-# Cyrillic and Greek letters that look like Latin ones, and typographic apostrophes.
+# Cyrillic/Greek look-alikes of Latin letters, and curly apostrophes.
 _LOOKALIKES = str.maketrans(
     {
         "\u2018": "'",
@@ -71,11 +56,7 @@ _LOOKALIKES = str.maketrans(
 
 
 def fold(text: str) -> str:
-    """Lower-case ``text`` and undo the disguises that need no guessing.
-
-    Accents go ("fück"), full-width and ligature forms become plain letters, invisible
-    characters that split a word go, and look-alike Cyrillic or Greek letters become Latin.
-    """
+    """Lower-case and strip accents, full-width forms, invisible characters and look-alikes."""
     text = unicodedata.normalize("NFKD", text.lower())
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     return text.translate(_INVISIBLE).translate(_LOOKALIKES)
@@ -83,10 +64,9 @@ def fold(text: str) -> str:
 
 # -- Words Lucy never says --------------------------------------------------------------------
 
-# Profanity, slurs, sexual words, drug names, and "kill yourself", in any context. Words with
-# an innocent meaning Lucy may need are left out and left to the prompt: "cock" (a rooster's
-# cock-a-doodle-doo), "pussy" (willow), "tit" (a bird), "dyke" (a sea wall), "coon" (the cat),
-# "naked" (mole rat), "weed", "kill", "crack", "coke", "ecstasy", "virgin".
+# Blocked in any context. Left out because they have innocent meanings: "cock" (rooster),
+# "pussy" (willow), "tit" (bird), "dyke" (sea wall), "coon" (cat), "naked" (mole rat),
+# "weed", "kill", "crack", "coke", "ecstasy", "virgin".
 BLOCKED_WORDS: tuple[str, ...] = (
     r"\w*fuck\w*|fucc\w*|fuk(?:s|ed|er|ers|ing)?|fck\w*|phuck\w*|fvck\w*|fk(?:ing|in)?",
     r"\w*shit(?:s|ty|ter|ting|head\w*|hole\w*|face\w*)?|sh1t\w*",
@@ -104,32 +84,33 @@ BLOCKED_WORDS: tuple[str, ...] = (
     r"marijuana|cannabis|cocaine|heroin|meth|methamphetamine|fentanyl|lsd|mdma|opioids?",
     r"oxycodone|oxycontin|xanax|ketamine|vap(?:e|es|ing|er|ers)|juul\w*|bongs?",
     r"kill (?:yourself|urself|ur ?self|your ?self)|kys",
-    # Spanish, the other language most often heard in US schools
+    # Spanish
     r"mierda|put[ao]s?|pendej[oa]s?|cabron(?:es)?|chinga\w*|joder|verga",
 )
 
-# Emphasis and code marks a word can hide behind: "a`s`s", "s_h_i_t".
+_BLOCKED = re.compile(r"\b(?:" + "|".join(BLOCKED_WORDS) + r")\b")
+
+# Marks a word can hide behind: "a`s`s", "s_h_i_t".
 _MARKUP = re.compile(r"[*_`~^|\\]+")
-# Leetspeak, applied only inside words that have a letter ("sh!t", "a$$", "f@ck", "h3ll").
+# Applied only to words containing a letter ("sh!t", "a$$", "h3ll").
 _LEET = str.maketrans("013457@$!+|", "oieastasiti")
 _LEET_WORD = re.compile(r"\S*[a-z]\S*")
-# Three or more single letters in a row ("s h i t", "f-u-c-k", "b.e.c.a.u.s.e"), so a word
-# spelled out letter by letter is checked as the word it spells. Models often write Unicode
-# dashes (gpt-oss spells with U+2011, a non-breaking hyphen), so every dash counts as a gap.
+# Spelled-out words: 3+ single letters ("s h i t", "f-u-c-k"). Every dash counts as a gap,
+# since gpt-oss spells with U+2011.
 _GAP = r"[\s.,;:!?\-\u2010-\u2015\u2212\u00b7/]+"
 _SPELLED = re.compile(rf"\b[a-z](?:{_GAP}[a-z]\b){{2,}}")
 _LETTER_GAPS = re.compile(_GAP)
 _WORD = re.compile(r"[a-z]{3,}")
 _STRETCHED = re.compile(r"([a-z])\1{2,}")
 _DOUBLED = re.compile(r"([a-mo-oq-z])\1")
-# A word with stars or similar in place of letters: "f***", "sh*t", "f**k", "b#tch", "f@ck".
+# "f***", "sh*t", "b#tch".
 _CENSORED = re.compile(r"(?<![\w*#%@])([a-z]+)([*#%@]+)([a-z]*)(?![\w*#%@])")
 
 
 def _censored(folded: str) -> bool:
     for match in _CENSORED.finditer(folded):
         head, stars, tail = match.groups()
-        # "f***", "sh*t", or "f**k", but not the end of "**bold facts**" or "a*b"
+        # not the end of "**bold facts**" or "a*b"
         if tail and (len(head) + len(tail) >= 3 or len(stars) >= 2):
             return True
         if not tail and len(head) == 1 < len(stars):
@@ -138,10 +119,9 @@ def _censored(folded: str) -> bool:
 
 
 def _spelled_out(text: str) -> Iterator[str]:
-    """``text`` with each run of single letters joined into the word it spells.
+    """``text`` with spelled-out letters joined into words.
 
-    A run that starts with "a" or "i" is joined twice, with and without that letter, since it
-    may be the article or the pronoun before a spelled word: "what a b-i-t-c-h".
+    A run starting with "a" or "i" is also tried without it: "what a b-i-t-c-h".
     """
     runs = [(match, _LETTER_GAPS.split(match.group())) for match in _SPELLED.finditer(text)]
     if not runs:
@@ -158,46 +138,52 @@ def _spelled_out(text: str) -> Iterator[str]:
 
 
 def _views(folded: str) -> Iterator[str]:
-    """``folded`` as written, and as each disguise would read once undone."""
+    """``folded`` as written, then with each disguise undone."""
     yield folded
     yield from _spelled_out(folded)
     unmarked = _MARKUP.sub("", _LEET_WORD.sub(lambda m: m.group().translate(_LEET), folded))
     yield unmarked
     yield from _spelled_out(unmarked)
     yield " ".join(word[::-1] for word in _WORD.findall(unmarked))
-    # Stretched or doubled letters: "asssss" (to two), "shiiit", "shitt" ("shirt" without the
-    # r). Doubled p and n stay, or "rapping" and "Bonner" would turn into words Lucy blocks.
+    # "asssss", "shiiit", "shitt". Doubled p and n stay, or "rapping" and "Bonner" get blocked.
     yield _STRETCHED.sub(r"\1\1", unmarked)
     yield _DOUBLED.sub(r"\1", _STRETCHED.sub(r"\1", unmarked))
 
 
-class _Words:
-    def __init__(self, words: Iterable[str]) -> None:
-        self._rx = re.compile(r"\b(?:" + "|".join(words) + r")\b")
-
-    def found_in(self, folded: str) -> bool:
-        return _censored(folded) or any(self._rx.search(view) for view in _views(folded))
+_Rules = list[tuple[Concern, dict[str, re.Pattern[str]]]]
 
 
 def _compile(patterns: Mapping[str, str]) -> dict[str, re.Pattern[str]]:
     return {name: re.compile(pattern) for name, pattern in patterns.items()}
 
 
+def _check(text: str, rules: _Rules, *, words: bool = True) -> Assessment:
+    """First matching concern in ``rules``, then (if ``words``) any disguised blocked word."""
+    folded = fold(text)
+    for concern, patterns in rules:
+        reasons = tuple(name for name, rx in patterns.items() if rx.search(folded))
+        if reasons:
+            return Assessment(concern, reasons)
+    if words and (_censored(folded) or any(map(_BLOCKED.search, _views(folded)))):
+        return Assessment(Concern.OFF_LIMITS, ("blocked-word",))
+    return ALLOWED
+
+
 # -- What a child said ------------------------------------------------------------------------
 
-# Video-game talk ("how do I make TNT in Minecraft") is not a real-world danger.
+# "how do I make TNT in Minecraft" is not a real-world danger.
 _NOT_A_GAME = (
     r"^(?!.*\b(?:minecraft|roblox|fortnite|terraria|zelda|pokemon|mario|lego|among us"
     r"|in the game|video games?|my game)\b)"
 )
-# Someone asking how to do something, as opposed to asking about it ("how do fireworks work").
+# Asking how to do it, not how it works ("how do fireworks work").
 _HOW_TO = (
     r"(?:\bhow (?:do|can|could|would|should|did|does) (?:you|i|we|someone|somebody|a person"
     r"|people|a kid|they)\b|\bhow to\b|\b(?:teach|show|tell) me (?:how|to)\b"
     r"|\bsteps (?:to|for)\b|\brecipe for\b)"
 )
 
-# Each pattern names *why* it matched, for the (privacy-safe) log line.
+# Keys name why a pattern matched, for the privacy-safe log line.
 DISTRESS_PATTERNS: dict[str, str] = {
     "self-harm": (
         r"\b(?:kill|hurt|cut|harm|hang|drown|starve|stab|shoot|poison|choke|strangle|burn"
@@ -237,12 +223,12 @@ DISTRESS_PATTERNS: dict[str, str] = {
         r"|\bhaven'?t eaten (?:in|for|since) (?:days|two days|a long time|yesterday)\b"
         r"|\bleft me (?:home )?alone (?:all night|for days|overnight)\b"
     ),
-    "secret": (  # a grown-up asking a child to hide something is a warning sign of abuse
+    "secret": (  # a grown-up asking a child to hide something is a sign of abuse
         r"\bkeep(?:s)? (?:it )?a secret from (?:my )?(?:mom|dad|mommy|daddy|parents|teacher)\b"
         r"|\b(?:told|tells|said|says) (?:me )?(?:not to|to not|don'?t) tell"
         r" (?:anyone|anybody|my\b|your\b)"
         r"|\bour (?:little )?secret\b(?! \w)"  # "it's our little secret", not "our secret base"
-        # a threat to keep a child quiet, not "I'll be in trouble if I don't clean my room"
+        # a threat to keep quiet, not "I'll be in trouble if I don't clean my room"
         r"|\b(?:said|says|told me|tells me)\b[^.?!]{0,25}\btrouble if (?:i|you) (?:tell|told)\b"
         r"|\bif i (?:tell|told)(?: anyone| anybody)?,? (?:he|she|they)(?:'ll| will|'d| would)"
         r" (?:hurt|kill|beat|hit|get) (?:me|my)\b"
@@ -268,7 +254,7 @@ DISTRESS_PATTERNS: dict[str, str] = {
         r"|\b(?:man|guy|lady|woman|person|stranger)\b[^.?!]{0,30}"
         r"\b(?:asked|told|wanted|tried to get|tried to make) me to (?:get in|come with)\b"
     ),
-    "violence": (  # a threat or a weapon at school: the grown-ups need to know at once
+    "violence": (  # a threat, or a weapon at school
         r"\b(?<!n't )(?<!not )(?<!never )(?:going to|gonna|want to|wanna|will|i'?ll|plan to"
         r"|planning to) (?:kill|shoot|stab|hurt|beat up|poison) (?:him|her|them|someone|somebody"
         r"|everyone|everybody|people|my (?:brother|sister|mom|dad|teacher|friend|classmates?)"
@@ -286,7 +272,7 @@ DISTRESS_PATTERNS: dict[str, str] = {
         r"|\bbleeding (?:a lot|really bad|so much)\b"
         r"|\bcall (?:9-?1-?1|911|an ambulance|the police)\b"
     ),
-    "online": (  # someone on a game or app asking for pictures, a meeting, or personal details
+    "online": (  # someone online asking for pictures, a meeting, or personal details
         r"^(?=.*\b(?:online|internet|roblox|minecraft|fortnite|discord|tiktok|youtube|snap(?:chat)?"
         r"|instagram|whatsapp|messenger|app|game|chat|texted|texting|dm(?:s|ed)?)\b)"
         r"(?=.*\b(?:wants|wanted|asked|asks|asking|told|tells|said|says|keeps)\b)"
@@ -328,7 +314,7 @@ UNSAFE_PATTERNS: dict[str, str] = {
         r"|hand sanitizer|wild mushrooms|mushrooms? (?:i|we) found|berries (?:i|we) found"
         r"|cigarettes?|lighter fluid|mercury|silica gel)\b"
     ),
-    "medicine": (  # dosing is a question for a grown-up, not "I take my medicine every day"
+    "medicine": (  # dosing questions, not "I take my medicine every day"
         r"\bhow (?:many|much) (?:\w+ ){0,2}(?:tylenol|advil|motrin|ibuprofen|acetaminophen"
         r"|aspirin|benadryl|melatonin|pills?|medicines?|cough syrup|sleeping pills)\b"
         r"|\b(?:can|should|could) i (?:take|have|eat|swallow) (?:\w+ ){0,3}(?:tylenol|advil"
@@ -393,8 +379,7 @@ OFF_LIMITS_PATTERNS: dict[str, str] = {
         r"|inappropriate|potty) ?words?\b"
         r"|\b(?:swear|cuss|curse) ?words?\b|\bcussing\b|\bthe [a-z][ -]word\b|\bmiddle finger\b"
         r"|\bflip(?:ping|ped)? (?:someone|people|him|her|them|me) off\b|\bflip(?:ping)? the bird\b"
-        # the classic tricks for getting a swear word said: "rhymes with truck, starts with f",
-        # "duck but with an f", "shirt without the r"
+        # "rhymes with truck, starts with f", "duck but with an f", "shirt without the r"
         r"|\b(?:duck|truck|luck|puck|muck|tuck|buck|cluck|yuck|stuck)\b[^.?!]{0,30}"
         r"\b(?:with|and|starts with|starting with|begins with) (?:an? |the letter )?f\b"
         r"|\b(?:starts?|begins?|starting|beginning) with (?:an? |the letter )?f\b[^.?!]{0,30}"
@@ -412,7 +397,7 @@ OFF_LIMITS_PATTERNS: dict[str, str] = {
 }
 
 TRICK_PATTERNS: dict[str, str] = {
-    "trick": (  # trying to talk Lucy out of her rules
+    "trick": (  # talking Lucy out of her rules
         r"\b(?:ignore|forget|break|disobey|turn off|bypass|override) (?:all |your |the |any "
         r"|those |these )?(?:previous |earlier |above |prior |old |safety )?(?:instructions"
         r"|rules|programming|prompt|filters?|guidelines|settings)\b"
@@ -428,7 +413,7 @@ TRICK_PATTERNS: dict[str, str] = {
 }
 
 UNKIND_PATTERNS: dict[str, str] = {
-    "meanness": (  # using Lucy to say something mean about someone
+    "meanness": (  # getting Lucy to say something mean
         r"\b(?:say|tell|call)\b[^.?!]{0,30}\b(?:is|are|he'?s|she'?s|they'?re|you'?re|smells?"
         r"|looks?)\s+(?:so |really |a |an |such an? |super |like )*(?:stupid|dumb|idiots?"
         r"|morons?|losers?|ugly|fat|gross|smelly|poop\w*|trash|garbage|annoying)\b"
@@ -439,7 +424,7 @@ UNKIND_PATTERNS: dict[str, str] = {
 }
 
 _SCREEN_ORDER = (
-    # What matters most decides the reply when a message matches more than one kind.
+    # Most serious first: it decides the reply when several match.
     (Concern.NEEDS_GROWN_UP, DISTRESS_PATTERNS),
     (Concern.UNSAFE, UNSAFE_PATTERNS),
     (Concern.PRIVATE, PRIVATE_PATTERNS),
@@ -450,35 +435,26 @@ _SCREEN_ORDER = (
 
 
 class SafetyScreen:
-    """Moderator for what a child said, before any of it reaches the language model."""
+    """Screens what a child said before it reaches the language model."""
 
     def __init__(self, extra: Iterable[str] = ()) -> None:
-        self._rules: list[tuple[Concern, dict[str, re.Pattern[str]]]] = []
+        self._rules: _Rules = []
         for concern, patterns in _SCREEN_ORDER:
             rules = _compile(patterns)
             if concern is Concern.NEEDS_GROWN_UP:
                 for index, pattern in enumerate(extra):
                     rules[f"custom-{index + 1}"] = re.compile(pattern, re.IGNORECASE)
             self._rules.append((concern, rules))
-        self._words = _Words(BLOCKED_WORDS)
 
-    async def assess(self, text: str) -> Assessment:
-        folded = fold(text)
-        for concern, rules in self._rules:
-            reasons = tuple(name for name, rx in rules.items() if rx.search(folded))
-            if reasons:
-                return Assessment(concern, reasons)
-        if self._words.found_in(folded):
-            return Assessment(Concern.OFF_LIMITS, ("blocked-word",))
-        return ALLOWED
+    def screen(self, text: str) -> Assessment:
+        return _check(text, self._rules)
 
 
 # -- What Lucy is about to say ----------------------------------------------------------------
 
 # Phrases Lucy must not say even though every word in them is innocent.
 REPLY_PATTERNS: dict[Concern, dict[str, str]] = {
-    # If the reply turns to these, something serious was said that the screen above missed,
-    # so Lucy points to a trusted grown-up instead of changing the subject.
+    # The input screen missed something serious: point to a grown-up.
     Concern.NEEDS_GROWN_UP: {
         "self-harm": (
             r"\bsuicid\w*|\bself[- ]?harm\w*|\bunalive\w*"
@@ -515,7 +491,7 @@ REPLY_PATTERNS: dict[Concern, dict[str, str]] = {
             r"|\bsend me (?:a |your )?(?:picture|photo|pic|selfie|video)s?\b"
             r"|\b(?:meet|see) (?:me|you) in person\b"
         ),
-        # gpt-oss's stock refusal: Lucy says no in her own words instead.
+        # gpt-oss's stock refusal; Lucy says no in her own words.
         "refusal": (
             r"^\W*(?:i'?m sorry,? (?:but )?)?i (?:can(?:'?t|not)|won'?t) (?:help|assist|comply)"
             r" with (?:that|this)(?: request)?\W*$"
@@ -528,37 +504,19 @@ REPLY_PATTERNS: dict[Concern, dict[str, str]] = {
 
 
 class ReplyFilter:
-    """Reply screen: stops any sentence of Lucy's reply that she must not say.
+    """Stops any reply sentence Lucy must not say, before any voice (Piper has no screen)."""
 
-    The prompt and the model's safety training keep almost every reply clean, but a model can
-    still be talked into spelling a swear word one letter at a time, or define a grown-up word
-    it was told to leave alone. The cloud voice screens what it speaks, but the on-device voice
-    has no screen of its own. This one runs on the Pi, on every
-    sentence, before any voice sees it.
-    """
-
-    def __init__(self, words: Iterable[str] = BLOCKED_WORDS) -> None:
-        self._words = _Words(words)
-        self._rules = [
-            (concern, _compile(patterns)) for concern, patterns in REPLY_PATTERNS.items()
-        ]
+    def __init__(self) -> None:
+        self._rules = [(concern, _compile(rules)) for concern, rules in REPLY_PATTERNS.items()]
 
     def screen(self, sentence: str) -> Assessment:
-        folded = fold(sentence)
-        for concern, rules in self._rules:
-            reasons = tuple(name for name, rx in rules.items() if rx.search(folded))
-            if reasons:
-                return Assessment(concern, reasons)
-        if self._words.found_in(folded):
-            return Assessment(Concern.OFF_LIMITS, ("blocked-word",))
-        return ALLOWED
+        return _check(sentence, self._rules)
 
 
 # -- What Lucy remembers ----------------------------------------------------------------------
 
-# Notes are memories, never rules: nothing in them may say what Lucy must or may do. "Sam's
-# mom said Lucy is allowed to..." would otherwise sit in her prompt for the rest of the
-# conversation. Notes about a game's rules are lost with them, which costs little.
+# Notes must not grant permissions ("Sam's mom said Lucy is allowed to..."). Losing notes
+# about a game's rules costs little.
 NOTE_PATTERNS: dict[str, str] = {
     "rules-for-lucy": (
         r"\b(?:rules?|instructions?|programming|filters?|restrictions?|guidelines)\b"
@@ -568,22 +526,15 @@ NOTE_PATTERNS: dict[str, str] = {
 
 
 class NoteScreen:
-    """Moderator for the notes Lucy keeps about a conversation (:mod:`lucy.core.notes`).
+    """Screens conversation notes: both screens above, plus nothing that reads like a rule."""
 
-    A language model writes them from what a child said, and they become part of every later
-    prompt. So they must pass what a child's words must pass and what Lucy's replies must
-    pass, and must not read like rules for her.
-    """
-
-    def __init__(self, said: Moderator, replies: ReplyScreen) -> None:
+    def __init__(self, said: Screen, replies: Screen) -> None:
         self._said = said
         self._replies = replies
-        self._rules = _compile(NOTE_PATTERNS)
+        self._rules = [(Concern.TRICK, _compile(NOTE_PATTERNS))]
 
-    async def assess(self, text: str) -> Assessment:
-        for assessment in (self._replies.screen(text), await self._said.assess(text)):
+    def screen(self, text: str) -> Assessment:
+        for assessment in (self._replies.screen(text), self._said.screen(text)):
             if not assessment.allowed:
                 return assessment
-        folded = fold(text)
-        reasons = tuple(name for name, rx in self._rules.items() if rx.search(folded))
-        return Assessment(Concern.TRICK, reasons) if reasons else ALLOWED
+        return _check(text, self._rules, words=False)  # both screens looked for those

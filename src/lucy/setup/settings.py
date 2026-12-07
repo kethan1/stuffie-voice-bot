@@ -1,15 +1,10 @@
-"""The settings on setup mode's page, and saving them to Lucy's config file and credentials.
+"""The settings page's fields, and saving them to config.toml and the credential files.
 
-The page offers a hand-picked set of settings (:data:`SECTIONS`), each tied to its key in
-``config.toml``; a test checks every one against :class:`lucy.config.Config`, so the page
-cannot drift from the real settings. Safety settings are deliberately not among them (they
-are only in the "Advanced" view of the whole file). The logbook's settings sit beside the
-link to the conversations it holds.
-
-Saving edits ``config.toml`` in place with tomlkit, so its comments and layout survive, and
-checks the result with the same loader Lucy starts with before writing anything: a change
-that Lucy would refuse is never saved. The file before the last change is kept, for "Undo".
-API keys are written to the root-only files lucy.service loads as systemd credentials.
+- :data:`SECTIONS` is a hand-picked subset of config keys (a test checks each against
+  :class:`lucy.config.Config`). Safety settings are deliberately only in the Advanced view.
+- Saving edits config.toml in place with tomlkit (comments survive), validates it with Lucy's
+  own loader before writing, and keeps the previous file for Undo.
+- API keys go to root-only files that lucy.service loads as systemd credentials.
 """
 
 import math
@@ -23,7 +18,7 @@ from typing import Any
 import tomlkit
 import tomlkit.exceptions
 
-from lucy.config import Config, parse_config
+from lucy.config import Config, parse_config, setting_range
 from lucy.core.errors import ConfigError
 from lucy.setup.files import write_atomically
 
@@ -35,9 +30,15 @@ class Field:
     label: str
     kind: type
     help: str = ""
-    low: float = 0.0
-    high: float = 0.0
     step: float = 0.0
+
+    @property
+    def low(self) -> float:
+        return setting_range(self.path)[0]
+
+    @property
+    def high(self) -> float:
+        return setting_range(self.path)[1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,66 +67,52 @@ SECTIONS = (
                 "Natural voice loudness",
                 float,
                 "1 is her usual loudness, whichever voice it is.",
-                0,
-                2,
-                0.05,
+                step=0.05,
             ),
             Field(
                 "tts.volume",
                 "Backup voice loudness",
                 float,
                 "Her voice on the Pi, used when the natural voice can't speak. 1 is as loud.",
-                0,
-                2,
-                0.05,
+                step=0.05,
             ),
             Field(
                 "tts.goose_voice",
                 "Goose voice",
                 float,
                 "How much like a goose she sounds: 0 is her plain voice. Try it with Hear her.",
-                0,
-                1,
-                0.05,
+                step=0.05,
             ),
             Field(
-                "tts.honk_volume", "Honk loudness", float, "1 is as loud as her voice.", 0, 2, 0.05
+                "tts.honk_volume", "Honk loudness", float, "1 is as loud as her voice.", step=0.05
             ),
             Field(
                 "session.earcon_volume",
                 "Chime loudness",
                 float,
                 "1 is a little louder than her voice.",
-                0,
-                1.5,
-                0.05,
+                step=0.05,
             ),
             Field(
                 "session.awake_s",
                 "Stay quick to answer for (seconds)",
                 float,
                 "After this long with nobody talking, she saves power.",
-                5,
-                600,
-                5,
+                step=5,
             ),
             Field(
                 "session.max_turns_per_hour",
                 "Most questions per hour",
                 int,
                 "Protects the free API allowance. 0 means no limit.",
-                0,
-                1000,
-                1,
+                step=1,
             ),
             Field(
                 "turn.speech_threshold_dbfs",
                 "Quietest voice she hears (dBFS)",
                 float,
                 "Lower hears quieter voices, and more noise. -50 suits most rooms.",
-                -80,
-                -20,
-                1,
+                step=1,
             ),
         ),
     ),
@@ -140,20 +127,16 @@ SECTIONS = (
                 "Smallest beak power",
                 float,
                 "Just enough to start the beak moving against its spring.",
-                0,
-                1,
-                0.05,
+                step=0.05,
             ),
             Field(
                 "motors.motion.beak_max_power",
                 "Largest beak power",
                 float,
                 "Opens the beak wide without slamming it.",
-                0,
-                1,
-                0.05,
+                step=0.05,
             ),
-            Field("motors.motion.body_power", "Body power", float, "", 0, 1, 0.05),
+            Field("motors.motion.body_power", "Body power", float, step=0.05),
             Field(
                 "motors.motion.body_two_way",
                 "Body motor may run both ways",
@@ -165,22 +148,18 @@ SECTIONS = (
                 "Move ahead of her voice by (seconds)",
                 float,
                 "Larger moves the beak sooner. Try 0.03 to 0.1.",
-                0,
-                0.3,
-                0.01,
+                step=0.01,
             ),
             Field(
                 "motors.motion.bob_every_s",
                 "Bob at most every (seconds)",
                 float,
                 "0: only flap on honks.",
-                0,
-                30,
-                0.5,
+                step=0.5,
             ),
         ),
     ),
-    # Shown with a link to the conversations themselves (pages._logbook), not as the others are.
+    # Rendered by pages._logbook, beside the link to the conversations.
     Section(
         "logbook",
         "Conversations",
@@ -192,21 +171,18 @@ SECTIONS = (
                 "Keep them for (days)",
                 int,
                 "Older ones are deleted by themselves. 0 keeps them until you delete them.",
-                0,
-                3650,
-                1,
+                step=1,
             ),
         ),
     ),
 )
 
 SECTION = {section.key: section for section in SECTIONS}
-FIELD = {field.path: field for section in SECTIONS for field in section.fields}
 MAX_TEXT = 200
 
 
 def current(config: Any, path: str) -> Any:
-    """The value at a dotted ``path`` in a :class:`Config` (or anything with attributes)."""
+    """The value at a dotted ``path`` in a :class:`Config`."""
     for name in path.split("."):
         config = getattr(config, name)
     return config
@@ -241,7 +217,7 @@ def parse_section(section: Section, form: Mapping[str, str]) -> tuple[dict[str, 
 
 
 def key_problem(key: str) -> str | None:
-    """What is wrong with a pasted API key, if anything (keys are long, plain, and unbroken)."""
+    """What is wrong with a pasted API key, if anything."""
     key = key.strip()
     if 16 <= len(key) <= 512 and key.isascii() and key.isprintable() and " " not in key:
         return None
@@ -252,7 +228,7 @@ def key_problem(key: str) -> str | None:
 class KeyStatus:
     present: bool
     ending: str = ""
-    """The key's last four characters, so a grown-up can tell which key it is."""
+    """Last four characters, to tell keys apart."""
 
 
 class SettingsStore:
@@ -277,7 +253,7 @@ class SettingsStore:
         return self.backup.is_file()
 
     def update(self, changes: Mapping[str, Any]) -> None:
-        """Set each dotted key to its value, keeping the rest of the file as it is."""
+        """Set each dotted key, keeping the rest of the file as is."""
         try:
             document = tomlkit.parse(self.text())
         except tomlkit.exceptions.TOMLKitError as error:
@@ -304,7 +280,7 @@ class SettingsStore:
         write_atomically(self.path, text, mode)
 
     def undo(self) -> None:
-        """Put back the file as it was before the last change (once)."""
+        """Restore the file from before the last change (once)."""
         previous = self.backup.read_text(encoding="utf-8")
         parse_config(previous, self.path)
         write_atomically(self.path, previous, self._mode())
@@ -332,5 +308,5 @@ class SettingsStore:
             raise ConfigError(problem)
         self.credentials_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.credentials_dir, 0o700)
-        # The file stays even when empty: lucy.service loads it as a credential.
+        # Kept even when empty: lucy.service loads it as a credential.
         write_atomically(self.credentials_dir / credential, key, 0o600)

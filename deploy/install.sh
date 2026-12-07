@@ -25,12 +25,12 @@ ETC=/etc/lucy
 SERVICE_USER=lucy
 VOICE=en_US-lessac-medium
 VOICE_BASE=https://huggingface.co/rhasspy/piper-voices/resolve/main
-# Checksums of the default voice, so a corrupted or tampered download is refused.
+# Pinned checksums: a corrupted or tampered download is refused.
 declare -A VOICE_SHA256=(
   [en_US-lessac-medium.onnx]=5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f
   [en_US-lessac-medium.onnx.json]=efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0
 )
-# A pinned uv release, checksum-verified like the voice. It installs the hash-locked uv.lock.
+# Pinned, checksum-verified uv; it installs the hash-locked uv.lock.
 UV_VERSION=0.12.8
 declare -A UV_SHA256=(
   [aarch64]=ba8661f4fd207c8e94814191598e619b355ac10d5014e851e21eb800f9ef2b00
@@ -82,18 +82,23 @@ set_block() {
   printf '%s\n' "$content" >>"$file"
 }
 
-# Download $2 to $1 unless present, then check it against the sha256 $3 (removed on mismatch).
+# Download $2 to $1 unless present, then verify sha256 $3 (removed on mismatch).
+# Without $3 (an unpinned voice), trust it with a warning.
 fetch_verified() {
   local dest=$1 url=$2 sha=$3
   if [[ ! -s $dest ]]; then
     curl -fsSL --retry 3 -o "$dest.part" "$url"
     mv "$dest.part" "$dest"
   fi
+  if [[ -z $sha ]]; then
+    warn "no pinned checksum for ${dest##*/}; trusting the download"
+    return
+  fi
   echo "$sha  $dest" | sha256sum --check --quiet ||
     { rm -f "$dest"; die "checksum mismatch for $dest (download removed; re-run to retry)"; }
 }
 
-# True if the installed config turns on the [$1] section (so upgrades keep it on).
+# True if the installed config has [$1] enabled (so upgrades keep it on).
 section_enabled() {
   [[ -f $ETC/config.toml ]] && python3 -c '
 import sys, tomllib
@@ -113,8 +118,7 @@ enable_section() {
   section_enabled "$name" || warn "could not enable [$name] in $ETC/config.toml; set enabled = true there"
 }
 
-# Take the settings Lucy no longer has (lucy.config.RETIRED) out of the installed config. She
-# ignores them anyway, but warns about them each time she starts.
+# Remove retired settings (lucy.config.RETIRED), which Lucy warns about at each start.
 drop_retired_settings() {
   "$PREFIX/venv/bin/python" - "$ETC/config.toml" <<'PY'
 import sys
@@ -192,9 +196,8 @@ fi
 log "installing Lucy into $PREFIX"
 rsync -a --delete --exclude '.venv' --exclude '.git' --exclude '__pycache__' \
   --exclude '*.onnx' --exclude '*.onnx.json' "$REPO_DIR/" "$PREFIX/src/"
-# Exactly what uv.lock pins, hash-verified, on the system Python. --no-build refuses any
-# dependency without a prebuilt wheel, so nothing compiles on the Pi. Bytecode is compiled
-# now because the sandboxed service cannot write it.
+# Exactly what uv.lock pins, hash-verified, on the system Python. --no-build: nothing
+# compiles on the Pi. Bytecode is compiled now because the sandboxed service cannot write it.
 UV_CACHE_DIR=/var/cache/lucy/uv UV_PROJECT_ENVIRONMENT="$PREFIX/venv" UV_PYTHON_DOWNLOADS=never \
   "$UV" sync --quiet --project "$PREFIX/src" --python /usr/bin/python3 --locked --no-dev \
   --extra pi --no-editable --no-build --compile-bytecode
@@ -204,14 +207,8 @@ log "fetching the Piper voice $VOICE"
 IFS=- read -r lang name quality <<<"$VOICE"
 [[ -n ${quality:-} ]] || die "voice must look like en_US-lessac-medium"
 for file in "$VOICE.onnx" "$VOICE.onnx.json"; do
-  dest="$PREFIX/voices/$file"
-  url="$VOICE_BASE/${lang%%_*}/$lang/$name/$quality/$file"
-  if [[ -n ${VOICE_SHA256[$file]:-} ]]; then
-    fetch_verified "$dest" "$url" "${VOICE_SHA256[$file]}"
-  else
-    [[ -s $dest ]] || { curl -fsSL --retry 3 -o "$dest.part" "$url" && mv "$dest.part" "$dest"; }
-    warn "no pinned checksum for $file; trusting the download"
-  fi
+  fetch_verified "$PREFIX/voices/$file" "$VOICE_BASE/${lang%%_*}/$lang/$name/$quality/$file" \
+    "${VOICE_SHA256[$file]:-}"
 done
 chmod -R a+rX "$PREFIX"
 install -m 0755 "$REPO_DIR/deploy/bin/lucy" /usr/local/bin/lucy
@@ -231,8 +228,8 @@ if [[ ! -s $KEY_FILE ]]; then
   [[ -s $KEY_FILE ]] || warn "no API key yet: put it in $KEY_FILE (root-only, mode 600)"
 fi
 [[ ! -e $KEY_FILE ]] || chmod 0600 "$KEY_FILE"
-# Optional: Lucy's natural cloud voice. The file always exists, because the service loads it as a
-# credential; while it is empty, Lucy speaks with her on-device voice.
+# Optional Speechify key. The file must exist (the service loads it as a credential);
+# while empty, Lucy uses her on-device voice.
 VOICE_KEY_FILE="$ETC/credentials/speechify_api_key"
 if [[ ! -s $VOICE_KEY_FILE ]]; then
   if [[ -t 0 ]]; then
@@ -288,8 +285,8 @@ if [[ $TUNE -eq 1 ]]; then
   systemctl restart systemd-journald
 fi
 
-# Setup mode: NetworkManager runs the hotspot and answers its DNS (pointing every name at the
-# settings page); lucy-persist keeps its changes when the root filesystem is read-only.
+# Setup mode: NetworkManager runs the hotspot and its DNS (every name -> the settings page);
+# lucy-persist keeps its changes on a read-only root.
 SETUP=0
 if systemctl is-active --quiet NetworkManager.service; then
   log "installing setup mode (Lucy's own Wi-Fi and settings page)"

@@ -1,29 +1,12 @@
-"""Moves Lucy makes on purpose: from a word in her reply to her body.
+"""Deliberate moves, written by the model as stage directions: ``*bob* Honk!``.
 
-Her body mostly moves by itself, in time with her voice (:mod:`lucy.core.motion`). A child
-can also ask for a move ("can you bob up and down?"), and then the move is Lucy's own
-choice, made where her words are made: in the model's reply. The model writes it the way a
-script does, as a stage direction between stars::
+* :func:`to_script` cleans reply text for speech and normalises known directions
+  (``*flaps her wings*`` -> ``*flap*``); unknown ones (``*giggles*``) are dropped.
+* :class:`MovingVoice` turns each direction into a silent pause cued as that move, so the
+  :class:`~lucy.core.motion.Puppeteer` moves in sync and stops on interruption.
 
-    *bob* Honk! Bobbing is a goose specialty.
-    Watch this! *dance* Honk honk!
-
-and the direction travels with her words from there:
-
-* :func:`to_script` cleans a piece of the reply for speech (:mod:`lucy.core.textnorm`) and
-  keeps the directions for the moves she knows (:class:`~lucy.core.types.Move`), each
-  written the one way her voice reads it: ``*flaps her wings*`` becomes ``*flap*``. A
-  direction for anything else (``*spins*``, ``*giggles*``) is dropped, because it is not
-  something to say out loud and not something she can do. Lucy remembers the script,
-  directions and all, so she knows what she has just done.
-* :class:`MovingVoice` gives each direction a pause of its own in her speech, cued as that
-  move (:class:`~lucy.core.audio.Cue`). Her :class:`~lucy.core.motion.Puppeteer` makes the
-  move when the pause reaches the loudspeaker. So a move happens exactly where it stands
-  among her words, also in a line rendered ahead of time, and it stops with her voice when
-  a child interrupts.
-
-A move gets a pause to itself because her body already bobs and flaps as she talks: a child
-who asks for a bob has to be able to see that the bob was the answer.
+Moves get their own pause because her body already moves while she talks; a child who
+asked for a bob must see it.
 """
 
 import re
@@ -40,13 +23,12 @@ from lucy.core.types import Move
 _SETTLE_S = 0.15
 """Stillness after a move, before her next word."""
 
-# One pair of stars around a few plain words: "*bobs up and down*". Doubled stars ("**bold**")
-# are formatting, and so is anything with digits or punctuation in it ("5 * 3 * 2").
+# Single stars around plain words. "**bold**" and "5 * 3 * 2" are not directions.
 _DIRECTION = re.compile(r"(?<!\*)\*(?!\*)([^*\n]{1,48})\*(?!\*)")
 _WORD = r"[A-Za-z]+(?:['\u2019-][A-Za-z]+)*"
 _PLAIN_WORDS = re.compile(rf"{_WORD}(?: {_WORD}){{0,5}}")
 
-# The words a model reaches for, whichever way it puts them ("*flapping*", "*shakes her tail*").
+# Words a model uses for each move ("*flapping*", "*shakes her tail*").
 _SAID_AS: Mapping[Move, str] = {
     Move.BOB: "bob bobs bobbing bounce bounces bouncing hop hops hopping",
     Move.NOD: "nod nods nodding",
@@ -62,35 +44,32 @@ _SAID_AS: Mapping[Move, str] = {
 _MOVE_FOR: Mapping[str, Move] = {
     word: move for move, words in _SAID_AS.items() for word in words.split()
 }
-# "*opens beak*" is a move; "*opens a book*" is not. Alone, "*open*" is her own word for it.
+# "*opens beak*" is a move; "*opens a book*" is not. "*open*" alone is.
 _OPENED = frozenset({"beak", "bill", "mouth", "wide"})
 
-# What a direction that stands alone comes after: the end of a sentence, another direction,
-# or nothing at all (as a string, so that "" is in it too).
+# What may precede a standalone direction. A string, so "" (start of text) is in it too.
 _SENTENCE_BREAKS = ".!?\u2026*\"')"
 
 _MARK = re.compile(rf"\*({'|'.join(move.value for move in Move)})\*")
 
 
 def to_script(text: str) -> str:
-    """A piece of the model's reply as a script for Lucy's voice: its words cleaned for
-    speech, and the moves she knows marked among them (``*bob*``). "" if nothing is left.
+    """Reply text cleaned for speech, with known moves marked (``*bob*``); "" if empty.
 
-    Only a direction that stands apart from the sentence counts. Stars around a word in the
-    middle of one ("I do *not* like ducks") only stress it, and that word is still said.
+    Stars mid-sentence ("I do *not* like ducks") are stress, and the word is kept.
     """
     pieces: list[str] = []
     position = 0
     for match in _DIRECTION.finditer(text):
         before = text[: match.start()].rstrip()[-1:]
         if before.isalnum() or not _PLAIN_WORDS.fullmatch(match[1]):
-            continue  # inside a sentence, or not plain words: a stressed word, or formatting
+            continue  # mid-sentence stress, or formatting
         move = _named(match[1])
         if move is None and (
             before not in _SENTENCE_BREAKS or text[match.end() :].lstrip()[:1].islower()
         ):
-            # "*Geese* are the best" and "the best, *really*": stressed too. A direction for
-            # something she cannot do is only dropped where it clearly stands alone.
+            # "*Geese* are the best", "the best, *really*": stress. Unknown directions are
+            # dropped only when clearly standalone.
             continue
         pieces.append(to_speakable(text[position : match.start()]))
         if move is not None:
@@ -101,7 +80,7 @@ def to_script(text: str) -> str:
 
 
 def split_script(script: str) -> list[str | Move]:
-    """A script (:func:`to_script`) as the words to say and the moves to make, in order."""
+    """Split a :func:`to_script` script into words and moves, in order."""
     parts: list[str | Move] = []
     position = 0
     for match in _MARK.finditer(script):
@@ -113,24 +92,21 @@ def split_script(script: str) -> list[str | Move]:
 
 
 def words_of(script: str) -> str:
-    """What a script says out loud: the script without its moves."""
-    # (A Move is a str too, so it is the moves that are picked out, not the words.)
+    """The script without its moves."""
+    # Move is a str subclass, so filter out the moves rather than keep the strs.
     return " ".join(part for part in split_script(script) if not isinstance(part, Move))
 
 
 def pause_for(move: Move, sample_rate: int) -> Pcm:
-    """Silence for as long as ``move`` takes and a moment more, cued as that move."""
+    """Silence for ``move`` plus a settle, cued as that move."""
     seconds = ROUTINES[move].seconds
     pause = Pcm.silence(seconds + _SETTLE_S, sample_rate)
     return replace(pause, cues=(Cue(CueKind.MOVE, 0.0, seconds, move),))
 
 
 class MovingVoice:
-    """A voice that makes each move in its script, in a pause of its own, instead of saying it.
-
-    ``moving``: whether Lucy has motors to move with. If she has none, a move is left out
-    with no pause, so a script reads the same on a Lucy who keeps still.
-    """
+    """A voice that turns script moves into cued pauses; without motors (``moving`` false),
+    moves are dropped with no pause."""
 
     def __init__(self, tts: TextToSpeech, *, moving: bool) -> None:
         self._tts = tts
@@ -152,7 +128,7 @@ class MovingVoice:
 
 
 def _named(direction: str) -> Move | None:
-    """The move a stage direction asks for, or None if it is not one of Lucy's."""
+    """The move a stage direction names, or None."""
     words = direction.lower().split()
     for word in words:
         move = _MOVE_FOR.get(word)

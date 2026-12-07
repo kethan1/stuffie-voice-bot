@@ -1,4 +1,4 @@
-"""A sound card's own volume, set through amixer (simulated here)."""
+"""Card volume via a simulated amixer."""
 
 import subprocess
 import types
@@ -20,7 +20,7 @@ SCONTENTS = """Simple mixer control 'PCM',0
 
 
 class Amixer:
-    """Stands in for ``subprocess.run(["amixer", ...])``."""
+    """Fake ``subprocess.run(["amixer", ...])``."""
 
     def __init__(self, scontents: str = SCONTENTS, level: str = "-9.00", code: int = 0) -> None:
         self.scontents, self.level, self.code = scontents, level, code

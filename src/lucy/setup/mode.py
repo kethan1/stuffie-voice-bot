@@ -1,22 +1,10 @@
-"""Setup mode: Lucy's hotspot, her settings page, joining a network, and when to leave.
+"""SetupMode: the hotspot, the settings page, joining a network, and when to leave.
 
-::
-
-    scan for networks ─► hotspot on ─► "My setup Wi-Fi is on!" ─► serve the page
-                            ▲                                          │ Join
-                            │ failed: say why                          ▼
-                            └──────────────────────────── try the network (the phone loses
-                                                            the hotspot): worked and online?
-                                                                │ yes: "I'm on …!" ─► leave
-    leave: "Finish setup" on the page, her wing held for two seconds, or nothing happening
-    for setup.idle_timeout_s. lucy-setup.service then wakes Lucy up again.
-
-Lucy says each step out loud, because the phone loses touch with her while she tries a
-network. Settings saved on the page take effect when she wakes up.
-
-The page also shows her logbook (:mod:`lucy.adapters.logbook`): the conversations she has
-had, for a grown-up to read, and to delete. Lucy is resting while setup mode runs, so the
-logbook does not change under the page.
+- Scan, then hotspot on, then serve the page. Joining drops the hotspot (and the phone), so
+  Lucy says each result aloud, and turns the hotspot back on if it failed.
+- Leaves once online, or on "Finish setup", a wing hold, or ``setup.idle_timeout_s`` idle;
+  lucy-setup.service then restarts Lucy with the saved settings.
+- The page also shows her logbook to read and delete; Lucy is stopped, so it cannot change.
 """
 
 import asyncio
@@ -29,10 +17,11 @@ import signal
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
-from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from aiohttp import web
 
 from lucy import __version__
 from lucy.adapters.logbook import Logbook, LogbookError, LoggedConversation, Summary
@@ -46,14 +35,13 @@ from lucy.setup import pages
 from lucy.setup.body import Body, LucysBody, SilentBody
 from lucy.setup.files import write_atomically
 from lucy.setup.hotspot import Hotspot, card_html, card_text, load_hotspot, new_hotspot
-from lucy.setup.http import Request, Response, start_server
+from lucy.setup.http import empty, host, html, read_form, redirect, start_server
 from lucy.setup.network import (
     DemoNetwork,
     JoinProblem,
     Network,
     NetworkError,
     NetworkManager,
-    Runner,
     SavedNetwork,
     Security,
     WifiLogin,
@@ -66,7 +54,7 @@ log = logging.getLogger(__name__)
 
 WING_HOLD_S = 2.0
 HANDOFF_S = 1.5
-"""The phone gets its page before Lucy's Wi-Fi goes away."""
+"""Lets the phone get its page before the hotspot goes away."""
 DEMO_ADDRESS = ("127.0.0.1", 8080)
 
 _JOIN_LINES = {
@@ -78,7 +66,7 @@ _JOIN_LINES = {
 
 
 def speakable_network(ssid: str, screen: ReplyFilter) -> str:
-    """A network's name as Lucy may say it: plain, short, and never a word she must not say."""
+    """A network's name as Lucy may say it: plain, short, and passing the safety screen."""
     name = " ".join(ssid.replace("_", " ").replace("-", " ").split())
     if not name or len(name) > 32 or not name.isprintable() or not screen.screen(name).allowed:
         return "that network"
@@ -100,8 +88,8 @@ class SetupMode:
         body: Body,
         hotspot: Hotspot,
         address: tuple[str, int],
+        logbook: Logbook,
         button: Button | None = None,
-        logbook: Logbook | None = None,
         clock: Callable[[], float] = time.monotonic,
         handoff_s: float = HANDOFF_S,
         wing_hold_s: float = WING_HOLD_S,
@@ -116,7 +104,7 @@ class SetupMode:
         self._origin = self._host if self._port == 80 else f"{self._host}:{self._port}"
         self._button = button
         self._logbook = logbook
-        self._logged: Summary | None = Summary()  # what it holds; None if it cannot be read
+        self._logged: Summary | None = Summary()  # None if unreadable
         self._clock = clock
         self._handoff_s = handoff_s
         self._wing_hold_s = wing_hold_s
@@ -126,10 +114,9 @@ class SetupMode:
         self._probe = (api.hostname or "api.groq.com", api.port or 443)
         self._token = secrets.token_urlsafe(18)
         self._screen = ReplyFilter()
-        self._lines = LUCY.setup_lines
         self._tasks = BackgroundTasks()
         self._done = asyncio.Event()
-        self._server: asyncio.Server | None = None
+        self._server: web.AppRunner | None = None
         self._hotspot_on = False
         self._joining: asyncio.Task[None] | None = None
         self._networks: list[WifiNetwork] = []
@@ -146,11 +133,11 @@ class SetupMode:
         return self._done.is_set()
 
     async def run(self) -> int:
-        """Run setup mode until it is time to leave. Returns the process exit code."""
+        """Run until it is time to leave. Returns the process exit code."""
         try:
-            with contextlib.suppress(LogbookError):  # the page says it could not be read
+            with contextlib.suppress(LogbookError):  # the page reports it
                 await self._count_conversations()
-            await self._refresh_networks()  # before the hotspot: the radio can't scan well then
+            await self._refresh_networks()  # the radio scans poorly as a hotspot
             if not await self._open():
                 await self._say(SetupLine.NO_HOTSPOT)
                 return 1
@@ -170,14 +157,14 @@ class SetupMode:
     # -- the hotspot and the page --------------------------------------------------------
 
     async def _open(self) -> bool:
-        """Turn on the hotspot and serve the page on it."""
+        """Turn on the hotspot and serve the page."""
         try:
             await self._network.start_hotspot(self._hotspot)
         except NetworkError as error:
             log.error("could not start the setup Wi-Fi: %s", error)
             return False
         self._hotspot_on = True
-        for attempt in range(10):  # the address may take a moment to appear
+        for attempt in range(10):  # the address may appear late
             try:
                 self._server = await start_server(self.handle, self._host, self._port)
                 break
@@ -192,9 +179,7 @@ class SetupMode:
     async def _close_page(self) -> None:
         if self._server is not None:
             server, self._server = self._server, None
-            server.close()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(server.wait_closed(), 5.0)
+            await server.cleanup()
 
     async def _close(self) -> None:
         await self._close_page()
@@ -223,7 +208,7 @@ class SetupMode:
                 return
 
     async def _watch_wing(self, button: Button) -> None:
-        """Holding her wing for a couple of seconds leaves setup mode, with no phone needed."""
+        """Holding her wing leaves setup mode, no phone needed."""
         holding: asyncio.Task[None] | None = None
         try:
             async for event in button.events():
@@ -240,13 +225,13 @@ class SetupMode:
 
     async def _wing_held(self) -> None:
         await asyncio.sleep(self._wing_hold_s)
-        if self._joining is None:  # not cancelled by letting go from here on
+        if self._joining is None:  # spawned: letting go no longer cancels it
             self._tasks.spawn(self._leave(SetupLine.CANCELLED), "leave")
 
     # -- speaking ------------------------------------------------------------------------
 
     async def _say(self, line: SetupLine, network: str = "") -> None:
-        text = self._lines[line].format(hotspot=self._hotspot.spoken_name, network=network)
+        text = LUCY.setup_lines[line].format(hotspot=self._hotspot.spoken_name, network=network)
         log.info("setup mode: %s", line.value)
         try:
             await self._body.say(text)
@@ -255,29 +240,29 @@ class SetupMode:
 
     # -- the page ------------------------------------------------------------------------
 
-    async def handle(self, request: Request) -> Response:
-        if request.host != self._origin:
-            # A phone checking for a sign-in page, or any other site: show it Lucy's page. This
-            # is what makes the phone open the page by itself.
-            return Response.redirect(self.url, HTTPStatus.FOUND)
+    async def handle(self, request: web.Request) -> web.Response:
+        if host(request) != self._origin:
+            # Captive-portal probes (any other host) redirect here, so phones open the page.
+            return redirect(self.url, HTTPStatus.FOUND)
         self._last_activity = self._clock()
         if request.method in ("GET", "HEAD"):
-            if request.path == "/card":  # only reachable by whoever already has the card
-                return Response.html(card_html(self._hotspot))
+            notice = pages.NOTICES.get(request.query.get("done", ""), "")
+            if request.path == "/card":  # only reachable by whoever has the card
+                return html(card_html(self._hotspot))
             if request.path == "/conversations":
-                notice = pages.NOTICES.get(request.query.get("done", ""), "")
                 return await self._conversations(request.query, notice=notice)
             if request.path != "/":
-                return Response.redirect("/", HTTPStatus.FOUND)
+                return redirect("/", HTTPStatus.FOUND)
             if not self._greeted:
                 self._greeted = True
                 self._tasks.spawn(self._say(SetupLine.HELLO), "hello")
-            return self._page(notice=pages.NOTICES.get(request.query.get("done", ""), ""))
+            return self._page(notice=notice)
         if request.method != "POST":
-            return Response(HTTPStatus.METHOD_NOT_ALLOWED, headers=(("Allow", "GET, POST"),))
-        if not secrets.compare_digest(request.form.get("token", "").encode(), self._token.encode()):
-            return Response.html(pages.stale_page(), HTTPStatus.FORBIDDEN)
-        routes: Mapping[str, Callable[[Mapping[str, str]], Awaitable[Response]]] = {
+            raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD", "POST"])
+        form = await read_form(request)
+        if not secrets.compare_digest(form.get("token", "").encode(), self._token.encode()):
+            return html(pages.stale_page(), HTTPStatus.FORBIDDEN)
+        routes: Mapping[str, Callable[[Mapping[str, str]], Awaitable[web.Response]]] = {
             "/save": self._save,
             "/keys": self._keys,
             "/advanced": self._advanced,
@@ -291,8 +276,8 @@ class SetupMode:
         }
         route = routes.get(request.path)
         if route is None or self._joining is not None or self.done:
-            return Response.redirect("/")
-        return await route(request.form)
+            return redirect("/")
+        return await route(form)
 
     def _page(
         self,
@@ -301,12 +286,8 @@ class SetupMode:
         errors: list[str] | None = None,
         where: str = "",
         posted: Mapping[str, str] | None = None,
-    ) -> Response:
-        try:
-            config = self._store.load()
-        except ConfigError:  # e.g. edited by hand since: show what Lucy started with
-            config = self._config
-        credentials = (config.api.api_key_credential, config.tts.cloud.api_key_credential)
+    ) -> web.Response:
+        config = self._saved_config()
         state = pages.PageState(
             token=self._token,
             hotspot_name=self._hotspot.ssid,
@@ -316,8 +297,8 @@ class SetupMode:
             config=config,
             config_text=self._store.text(),
             keys={
-                name: self._store.key_status(credential)
-                for name, credential in zip(("groq", "speechify"), credentials, strict=True)
+                "groq": self._store.key_status(config.api.api_key_credential),
+                "speechify": self._store.key_status(config.tts.cloud.api_key_credential),
             },
             can_undo=self._store.can_undo,
             version=__version__,
@@ -325,12 +306,19 @@ class SetupMode:
             logged=self._logged,
         )
         text = pages.page(state, notice=notice, errors=errors or [], where=where, posted=posted)
-        return Response.html(text, HTTPStatus.BAD_REQUEST if errors else HTTPStatus.OK)
+        return html(text, HTTPStatus.BAD_REQUEST if errors else HTTPStatus.OK)
 
-    async def _save(self, form: Mapping[str, str]) -> Response:
+    def _saved_config(self) -> Config:
+        """The settings as last saved on the page."""
+        try:
+            return self._store.load()
+        except ConfigError:  # e.g. hand-edited since: fall back to the startup config
+            return self._config
+
+    async def _save(self, form: Mapping[str, str]) -> web.Response:
         section = SECTION.get(form.get("section", ""))
         if section is None:
-            return Response.redirect("/")
+            return redirect("/")
         changes, problems = parse_section(section, form)
         if not problems:
             try:
@@ -340,9 +328,9 @@ class SetupMode:
         if problems:
             return self._page(errors=problems, where=section.key, posted=form)
         log.info("setup mode: saved the %s settings", section.key)
-        return Response.redirect("/?done=saved")
+        return redirect("/?done=saved")
 
-    async def _keys(self, form: Mapping[str, str]) -> Response:
+    async def _keys(self, form: Mapping[str, str]) -> web.Response:
         config = self._config
         changes = {}
         if groq := form.get("groq", "").strip():
@@ -361,25 +349,25 @@ class SetupMode:
         if problems:
             return self._page(errors=problems, where="keys")
         log.info("setup mode: saved %d API key(s)", len(changes))
-        return Response.redirect("/?done=keys")
+        return redirect("/?done=keys")
 
-    async def _advanced(self, form: Mapping[str, str]) -> Response:
+    async def _advanced(self, form: Mapping[str, str]) -> web.Response:
         text = form.get("config", "").replace("\r\n", "\n")
         try:
             self._store.replace(text)
         except (ConfigError, OSError) as error:
             return self._page(errors=_problems(error), where="advanced", posted=form)
         log.info("setup mode: saved the whole config file")
-        return Response.redirect("/?done=saved")
+        return redirect("/?done=saved")
 
-    async def _undo(self, form: Mapping[str, str]) -> Response:
+    async def _undo(self, form: Mapping[str, str]) -> web.Response:
         try:
             self._store.undo()
         except (ConfigError, OSError) as error:
             return self._page(errors=_problems(error), where="advanced")
-        return Response.redirect("/?done=undone")
+        return redirect("/?done=undone")
 
-    async def _try_voice(self, form: Mapping[str, str]) -> Response:
+    async def _try_voice(self, form: Mapping[str, str]) -> web.Response:
         section = SECTION["lucy"]
         changes, problems = parse_section(section, form)
         if not problems:
@@ -393,9 +381,9 @@ class SetupMode:
                 problems = [str(error)]
         if problems:
             return self._page(errors=problems, where=section.key, posted=form)
-        return Response.empty()
+        return empty()
 
-    async def _try_motors(self, form: Mapping[str, str]) -> Response:
+    async def _try_motors(self, form: Mapping[str, str]) -> web.Response:
         section = SECTION["motors"]
         changes, problems = parse_section(section, form)
         motion = dataclasses.replace(
@@ -415,22 +403,20 @@ class SetupMode:
                 problems = [str(error)]
         if problems:
             return self._page(errors=problems, where=section.key, posted=form)
-        return Response.empty()
+        return empty()
 
-    async def _forget(self, form: Mapping[str, str]) -> Response:
+    async def _forget(self, form: Mapping[str, str]) -> web.Response:
         try:
             await self._network.forget(form.get("uuid", ""))
         except NetworkError as error:
             return self._page(errors=[str(error)], where="wifi")
         self._saved = await self._network.saved()
-        return Response.redirect("/?done=forgotten")
+        return redirect("/?done=forgotten")
 
     # -- her logbook ---------------------------------------------------------------------
 
     async def _count_conversations(self) -> Summary:
-        """Look at what her logbook holds (for the settings page too). Raises LogbookError."""
-        if self._logbook is None:
-            return Summary()
+        """Refresh the logbook summary (also shown on the page). Raises LogbookError."""
         try:
             self._logged = await asyncio.to_thread(self._logbook.summary)
         except LogbookError as error:
@@ -441,8 +427,8 @@ class SetupMode:
 
     async def _conversations(
         self, query: Mapping[str, str], *, notice: str = "", error: str = ""
-    ) -> Response:
-        """One page of the conversations Lucy has written down, the latest first."""
+    ) -> web.Response:
+        """One page of logged conversations, latest first."""
         flagged = query.get("flagged") == "1"
         number = query.get("page", "")
         page = int(number) if number.isascii() and number.isdigit() else 1
@@ -454,21 +440,14 @@ class SetupMode:
             matching = found.flagged if flagged else found.conversations
             count = max(1, math.ceil(matching / per_page))
             page = min(max(1, page), count)
-            if self._logbook is not None:
-                shown = await asyncio.to_thread(
-                    partial(
-                        self._logbook.conversations,
-                        limit=per_page,
-                        offset=(page - 1) * per_page,
-                        flagged=flagged,
-                    )
-                )
+            shown = await asyncio.to_thread(
+                self._logbook.conversations,
+                limit=per_page,
+                offset=(page - 1) * per_page,
+                flagged=flagged,
+            )
         except LogbookError as problem:
             error = error or str(problem)
-        try:
-            settings = self._store.load().logbook  # as saved on the page a moment ago, perhaps
-        except ConfigError:
-            settings = self._config.logbook
         view = pages.LogView(
             token=self._token,
             conversations=shown,
@@ -476,32 +455,32 @@ class SetupMode:
             page=min(max(1, page), count),
             pages=count,
             flagged=flagged,
-            keep_days=settings.keep_days,
+            keep_days=self._saved_config().logbook.keep_days,
         )
         status = HTTPStatus.BAD_REQUEST if error else HTTPStatus.OK
-        return Response.html(pages.conversations_page(view, notice=notice, error=error), status)
+        return html(pages.conversations_page(view, notice=notice, error=error), status)
 
-    async def _clear_conversations(self, form: Mapping[str, str]) -> Response:
+    async def _clear_conversations(self, form: Mapping[str, str]) -> web.Response:
         if "sure" not in form:
             return await self._conversations({}, error="Tick the box to delete them all.")
         try:
-            removed = await asyncio.to_thread(self._logbook.clear) if self._logbook else 0
+            removed = await asyncio.to_thread(self._logbook.clear)
         except LogbookError as error:
             return await self._conversations({}, error=str(error))
         log.info("setup mode: deleted every conversation in the logbook (%d turns)", removed)
-        return Response.redirect("/conversations?done=cleared")
+        return redirect("/conversations?done=cleared")
 
-    async def _finish(self, form: Mapping[str, str]) -> Response:
+    async def _finish(self, form: Mapping[str, str]) -> web.Response:
         self._tasks.spawn(self._leave(SetupLine.FINISHED, after_s=self._handoff_s), "finish")
-        return Response.html(pages.finished_page())
+        return html(pages.finished_page())
 
-    async def _join(self, form: Mapping[str, str]) -> Response:
+    async def _join(self, form: Mapping[str, str]) -> web.Response:
         login, problems = self._login(form)
         if login is None or problems:
             posted = {k: v for k, v in form.items() if k != "password"}
             return self._page(errors=problems, where="wifi", posted=posted)
         self._joining = asyncio.create_task(self._try_network(login), name="join")
-        return Response.html(pages.joining_page(login.ssid))
+        return html(pages.joining_page(login.ssid))
 
     def _login(self, form: Mapping[str, str]) -> tuple[WifiLogin | None, list[str]]:
         choice = form.get("network", "")
@@ -531,18 +510,14 @@ class SetupMode:
             await asyncio.sleep(self._handoff_s)
             await self._say(SetupLine.TRYING, name)
             await self._close_page()
-            self._hotspot_on = False  # the new connection takes the radio over from the hotspot
+            self._hotspot_on = False  # joining takes the radio from the hotspot
             log.info("setup mode: trying a network")
-            result = await self._network.join(login)
-            if result.ok and await self._network.reaches(*self._probe):
+            problem = await self._network.join(login)
+            if problem is None and await self._network.reaches(*self._probe):
                 await self._say(SetupLine.JOINED, name)
                 self._done.set()
                 return
-            line = (
-                SetupLine.JOINED_OFFLINE
-                if result.ok
-                else _JOIN_LINES[result.problem or JoinProblem.FAILED]
-            )
+            line = SetupLine.JOINED_OFFLINE if problem is None else _JOIN_LINES[problem]
             await self._refresh_networks()
             if not await self._open():
                 await self._say(SetupLine.NO_HOTSPOT)
@@ -557,8 +532,8 @@ class SetupMode:
 # -- entry points (lucy setup, lucy setup --if-offline, lucy setup-card) ---------------------
 
 
-async def start_setup_service(runner: Runner = run) -> int:
-    result = await runner(["systemctl", "start", "--no-block", "lucy-setup.service"])
+async def start_setup_service() -> int:
+    result = await run(["systemctl", "start", "--no-block", "lucy-setup.service"])
     if result.returncode != 0:
         log.error("could not start setup mode: %s", result.stderr.strip())
     return result.returncode
@@ -593,14 +568,13 @@ async def run_setup(config: Config, config_path: Path, *, demo: bool = False) ->
     if demo:
         network, hotspot, address = DemoNetwork(), new_hotspot(), DEMO_ADDRESS
         credentials = config_path.parent / ".lucy-setup-demo" / "credentials"
+        print(f"Lucy's settings page (pretend Wi-Fi): http://{address[0]}:{address[1]}/")
     else:
         network = NetworkManager(config.setup.interface)
         if not config.setup.hotspot_file.exists():
             log.warning("Lucy had no setup Wi-Fi yet; print its card with: sudo lucy setup-card")
         hotspot = load_hotspot(config.setup.hotspot_file, create=True)
         address, credentials = (hotspot.address, 80), config.setup.credentials_dir
-    if demo:
-        print(f"Lucy's settings page (pretend Wi-Fi): http://{address[0]}:{address[1]}/")
 
     async with AsyncExitStack() as stack:
         body: Body
@@ -617,7 +591,7 @@ async def run_setup(config: Config, config_path: Path, *, demo: bool = False) ->
 
             b = config.button
             button = GpioButton(b.chip, b.line, active_low=b.active_low, debounce_ms=b.debounce_ms)
-        # Read and deleted here, never written: Lucy rests while setup mode runs.
+        # Only read and cleared here: Lucy is stopped while setup mode runs.
         logbook = Logbook(config.logbook.database, keep_days=config.logbook.keep_days)
         stack.callback(logbook.close)
         mode = SetupMode(

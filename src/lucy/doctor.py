@@ -1,10 +1,6 @@
-"""``lucy doctor``: check everything Lucy needs, and say what to fix.
+"""``lucy doctor``: check everything Lucy needs and say what to fix.
 
-Run it after installing, after rewiring, or whenever Lucy is quiet. It checks
-the configuration, API keys, both voices, sound devices, GPIO lines, the
-motors' PWM channels, her logbook, network/API access, and power controls. With
-``--listen`` it also records three seconds so microphone levels can be checked
-against ``turn.speech_threshold_dbfs``.
+``--listen`` also records 3 s to check the mic against ``turn.speech_threshold_dbfs``.
 """
 
 import asyncio
@@ -22,7 +18,7 @@ from lucy.adapters.power import CPUFREQ_ROOT
 from lucy.adapters.sound import import_sounddevice
 from lucy.adapters.speechify_tts import SpeechifySpeech
 from lucy.assembly import build_cloud, connect_cloud_voice, load_on_device_voice, open_microphone
-from lucy.config import Config, device, read_api_key
+from lucy.config import Config, KeySource, device, read_api_key
 from lucy.core.audio import level_dbfs, trim_silence
 from lucy.core.errors import LucyError
 from lucy.core.speech import render
@@ -68,7 +64,7 @@ async def _run(probe: Probe, config: Config) -> tuple[str, str]:
         return OK, await result if inspect.isawaitable(result) else result
     except Warning as warning:
         return WARN, str(warning)
-    except Exception as error:  # every failure is reported; none aborts the run
+    except Exception as error:  # report every failure; none aborts the run
         return FAIL, f"{type(error).__name__}: {error}"
 
 
@@ -76,7 +72,7 @@ async def logbook(config: Config) -> str:
     settings = config.logbook
     book = Logbook(settings.database, keep_days=settings.keep_days)
     try:
-        found = await asyncio.to_thread(book.check)  # LogbookError if it cannot be written
+        found = await asyncio.to_thread(book.check)  # raises if not writable
     finally:
         book.close()
     kept = f"kept {settings.keep_days} days" if settings.keep_days else "kept until deleted"
@@ -87,22 +83,19 @@ async def logbook(config: Config) -> str:
 
 
 def api_key(config: Config) -> str:
-    key = read_api_key(config.api)
-    if not key:
-        raise LucyError(
-            f"missing: set {config.api.api_key_env} (or put it in .env) or install "
-            f"/etc/lucy/credentials/{config.api.api_key_credential} (see README)"
-        )
-    return f"present ({len(key)} characters)"
+    return _key(config.api, LucyError, "")
 
 
 def cloud_voice_key(config: Config) -> str:
-    cloud = config.tts.cloud
-    key = read_api_key(cloud)
+    return _key(config.tts.cloud, Warning, ", so Lucy uses her on-device voice")
+
+
+def _key(settings: KeySource, problem: type[Exception], consequence: str) -> str:
+    key = read_api_key(settings)
     if not key:
-        raise Warning(
-            f"missing, so Lucy uses her on-device voice: set {cloud.api_key_env} (or put it in "
-            f".env) or install /etc/lucy/credentials/{cloud.api_key_credential} (see README)"
+        raise problem(
+            f"missing{consequence}: set {settings.api_key_env} (or put it in .env) or install "
+            f"/etc/lucy/credentials/{settings.api_key_credential} (see README)"
         )
     return f"present ({len(key)} characters)"
 
@@ -129,7 +122,7 @@ async def cloud_voice(config: Config) -> str:
     settings = config.tts.cloud
     speech = SpeechifySpeech(api, voice_id=settings.voice_id, model=settings.model)
     try:
-        await api.get_json("audio/models")  # open the connection, as Lucy does while you talk
+        await api.get_json("audio/models")  # pre-warm, as Lucy does while you talk
         started = time.perf_counter()
         first_ms = None
         seconds = 0.0
@@ -162,7 +155,7 @@ def speaker(config: Config) -> str:
 
 
 def _speaker_volume(config: Config, route: sound_cards.Route | None) -> str:
-    """Where the speaker's own volume is, which Lucy sets when she opens it."""
+    """The speaker's hardware volume, which Lucy sets when she opens it."""
     if route is None or route.card is None or not config.volume.speaker_mixer:
         return ""
     mixer = Mixer(route.card.id)
@@ -191,8 +184,7 @@ def microphone(config: Config) -> str:
 
 
 def _in_use(route: sound_cards.Route) -> str | None:
-    """Say so if another process (Lucy's service, most likely) holds the card: then it can be
-    neither opened nor checked from here, though it works."""
+    """Who holds the card, if another process (usually the service) does."""
     pid = sound_cards.user(route)
     if pid is None:
         return None
@@ -207,7 +199,7 @@ def _routed(detail: str, route: sound_cards.Route | None, setting: str) -> str:
     if route is None or route.card is None:
         return detail
     detail = f"{detail} → {route}"
-    if route.stand_in:  # it works, but the configuration names a card that has gone
+    if route.stand_in:  # works, but the configured card is gone
         raise Warning(f'{detail}; to keep it, set audio.{setting} = "{route.card.id}"')
     return detail
 
@@ -249,7 +241,7 @@ def _gpio_line(chip: str, line: int, label: str) -> str:
 
 
 def motors(config: Config) -> str:
-    """The PWM channels and GPIO lines are there and free. Nothing moves (`lucy motors` does)."""
+    """Check the PWM channels and GPIO lines are there and free, without moving anything."""
     settings = config.motors
     chip = settings.pwm_chip
     if not (chip / "npwm").exists():

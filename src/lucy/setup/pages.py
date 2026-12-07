@@ -1,10 +1,8 @@
 """The HTML of setup mode's pages.
 
-No JavaScript and no outside resources: a phone's captive-portal window (the sign-in sheet
-that opens by itself) is a limited browser, and Lucy's hotspot has no internet. Plain forms
-post back to Lucy. "Try it" buttons answer 204 No Content, which leaves the page as it is.
-Everything shown is escaped, and nothing more so than the Conversations page: what a child
-said to Lucy is shown to a grown-up exactly as it was heard.
+- No JavaScript or outside resources: captive-portal windows are limited browsers, and the
+  hotspot has no internet. "Try it" buttons get 204 No Content, leaving the page as is.
+- Everything shown is escaped, including logged child speech, shown verbatim.
 """
 
 import html
@@ -148,8 +146,8 @@ def _messages(notice: str, errors: Sequence[str]) -> str:
     return "".join(parts)
 
 
-def _token(state: PageState) -> str:
-    return f'<input type="hidden" name="token" value="{_e(state.token)}">'
+def _token(token: str) -> str:
+    return f'<input type="hidden" name="token" value="{_e(token)}">'
 
 
 def page(
@@ -161,27 +159,27 @@ def page(
     posted: Mapping[str, str] | None = None,
 ) -> str:
     """The settings page. ``errors`` belong to the form ``where``, shown with ``posted``."""
-    posted = posted or {}
 
     def messages_for(name: str) -> str:
         return _messages("", errors) if where == name else ""
+
+    def posted_for(name: str) -> Mapping[str, str]:
+        return (posted or {}) if where == name else {}
 
     body = [
         "<h1>&#x1FABF; Lucy setup</h1>",
         '<p class="lead">Changes take effect when you finish setup. Keep this page open while '
         "you set her up.</p>",
         _messages(notice, () if where else errors),
-        _wifi(state, messages_for("wifi"), posted if where == "wifi" else {}),
+        _wifi(state, messages_for("wifi"), posted_for("wifi")),
         *(
-            _section(
-                state, section, messages_for(section.key), posted if where == section.key else {}
-            )
+            _section(state, section, messages_for(section.key), posted_for(section.key))
             for section in SECTIONS
             if section.key != "logbook"
         ),
-        _logbook(state, messages_for("logbook"), posted if where == "logbook" else {}),
+        _logbook(state, messages_for("logbook"), posted_for("logbook")),
         _keys(state, messages_for("keys")),
-        _advanced(state, messages_for("advanced"), posted if where == "advanced" else {}),
+        _advanced(state, messages_for("advanced"), posted_for("advanced")),
         _finish(state),
     ]
     return _document("Lucy setup", "".join(body))
@@ -212,7 +210,7 @@ def _wifi(state: PageState, messages: str, posted: Mapping[str, str]) -> str:
         '<ul class="saved">'
         + "".join(
             f"<li><span>{_e(network.ssid or network.name)}</span>"
-            f'<form method="post" action="/forget">{_token(state)}'
+            f'<form method="post" action="/forget">{_token(state.token)}'
             f'<input type="hidden" name="uuid" value="{_e(network.uuid)}">'
             '<button class="quiet">Forget</button></form></li>'
             for network in state.saved
@@ -229,7 +227,7 @@ def _wifi(state: PageState, messages: str, posted: Mapping[str, str]) -> str:
     )
     return f"""<section id="wifi"><h2>Wi-Fi</h2>{messages}
 <p class="help">Networks Lucy knows:</p>{saved}
-<form method="post" action="/join">{_token(state)}
+<form method="post" action="/join">{_token(state.token)}
 <label>Network<select name="network">{"".join(options)}</select></label>
 <label>Hidden network's name<input type="text" name="hidden_ssid" maxlength="32"
  autocapitalize="none" autocorrect="off" value="{_e(posted.get("hidden_ssid", ""))}">
@@ -268,10 +266,18 @@ def _field(field: Field, value: Any, posted: Mapping[str, str]) -> str:
     return f"<label>{_e(field.label)}{control}{help_text}</label>"
 
 
-def _section(state: PageState, section: Section, messages: str, posted: Mapping[str, str]) -> str:
+def _settings_form(
+    state: PageState, section: Section, posted: Mapping[str, str], trial: str = ""
+) -> str:
     fields = "".join(
         _field(field, current(state.config, field.path), posted) for field in section.fields
     )
+    return f"""<form method="post" action="/save">{_token(state.token)}
+<input type="hidden" name="section" value="{_e(section.key)}">{fields}
+<div class="buttons"><button>Save</button>{trial}</div></form>"""
+
+
+def _section(state: PageState, section: Section, messages: str, posted: Mapping[str, str]) -> str:
     trial = {
         "lucy": '<button class="quiet" formaction="/try-voice">Hear her</button>',
         "motors": '<button class="quiet" formaction="/try-motors">Test motors</button>',
@@ -279,9 +285,7 @@ def _section(state: PageState, section: Section, messages: str, posted: Mapping[
     opened = " open" if messages or posted else ""
     return f"""<details id="{_e(section.key)}"{opened}><summary>{_e(section.title)}</summary>
 <p class="help">{_e(section.intro)}</p>{messages}
-<form method="post" action="/save">{_token(state)}
-<input type="hidden" name="section" value="{_e(section.key)}">{fields}
-<div class="buttons"><button>Save</button>{trial}</div></form></details>"""
+{_settings_form(state, section, posted, trial)}</details>"""
 
 
 def _count(number: int, noun: str) -> str:
@@ -289,11 +293,8 @@ def _count(number: int, noun: str) -> str:
 
 
 def _logbook(state: PageState, messages: str, posted: Mapping[str, str]) -> str:
-    """Her logbook: how much it holds, the way to the conversations, and its two settings."""
+    """The logbook section: its size, a link to the conversations, and its settings."""
     section = SECTION["logbook"]
-    fields = "".join(
-        _field(field, current(state.config, field.path), posted) for field in section.fields
-    )
     found = state.logged
     if found is None:
         held = "Her logbook could not be read."
@@ -307,9 +308,7 @@ def _logbook(state: PageState, messages: str, posted: Mapping[str, str]) -> str:
     return f"""<section id="logbook"><h2>{_e(section.title)}</h2>
 <p class="help">{_e(section.intro)}</p>
 <p>{_e(held)} <a href="/conversations">Read them</a></p>{messages}
-<form method="post" action="/save">{_token(state)}
-<input type="hidden" name="section" value="{_e(section.key)}">{fields}
-<div class="buttons"><button>Save</button></div></form></section>"""
+{_settings_form(state, section, posted)}</section>"""
 
 
 def _key_line(status: KeyStatus) -> str:
@@ -323,7 +322,7 @@ def _keys(state: PageState, messages: str) -> str:
     return f"""<details id="keys"{" open" if messages else ""}><summary>API keys</summary>
 <p class="help">A grown-up makes these (README.md, "API keys"). Leave a box empty to keep
 the key Lucy has.</p>{messages}
-<form method="post" action="/keys">{_token(state)}
+<form method="post" action="/keys">{_token(state.token)}
 <label>Groq key (her brain)<input type="password" name="groq" autocomplete="off">
 <span class="help">{_key_line(groq)}</span></label>
 <label>Speechify key (her natural voice)
@@ -338,7 +337,7 @@ the key Lucy has.</p>{messages}
 def _advanced(state: PageState, messages: str, posted: Mapping[str, str]) -> str:
     text = posted.get("config", state.config_text)
     undo = (
-        f'<form method="post" action="/undo">{_token(state)}'
+        f'<form method="post" action="/undo">{_token(state.token)}'
         '<div class="buttons"><button class="quiet">Undo the last change</button></div></form>'
         if state.can_undo
         else ""
@@ -347,7 +346,7 @@ def _advanced(state: PageState, messages: str, posted: Mapping[str, str]) -> str
     return f"""<details id="advanced"{opened}><summary>Advanced: the whole settings file</summary>
 <p class="help">Every setting, with notes. Lucy checks it before saving, and refuses anything
 she couldn't start with.</p>{messages}
-<form method="post" action="/advanced">{_token(state)}
+<form method="post" action="/advanced">{_token(state.token)}
 <textarea name="config" spellcheck="false" autocapitalize="none" autocorrect="off">
 {_e(text)}</textarea>
 <div class="buttons"><button>Save file</button></div></form>{undo}</details>"""
@@ -356,7 +355,7 @@ she couldn't start with.</p>{messages}
 def _finish(state: PageState) -> str:
     return f"""<section id="finish"><h2>Done?</h2>
 <p class="help">Lucy leaves setup and wakes up with her new settings, on the Wi-Fi she knows.</p>
-<form method="post" action="/finish">{_token(state)}<div class="buttons">
+<form method="post" action="/finish">{_token(state.token)}<div class="buttons">
 <button>Finish setup</button></div></form>
 <p class="meta"><a href="/card">Her setup card</a>, to print and keep inside her zipper.</p>
 <p class="meta">Lucy {_e(state.version)} · setup Wi-Fi {_e(state.hotspot_name)} · setup ends by
@@ -366,16 +365,16 @@ seconds.</p></section>"""
 
 @dataclass(frozen=True, slots=True)
 class LogView:
-    """One page of Lucy's logbook, as the Conversations page shows it."""
+    """One page of the Conversations view."""
 
     token: str
     conversations: Sequence[LoggedConversation]
     found: Summary
     page: int
-    """From 1 (the latest conversations) to ``pages``."""
+    """1 (latest) to ``pages``."""
     pages: int
     flagged: bool
-    """Only the conversations in which a safety screen stepped in."""
+    """Only conversations where a safety screen stepped in."""
     keep_days: int
 
 
@@ -408,7 +407,7 @@ def _conversation(conversation: LoggedConversation) -> str:
 
 
 def conversations_page(view: LogView, *, notice: str = "", error: str = "") -> str:
-    """Lucy's logbook: what was said to her and what she answered, the latest first."""
+    """The logbook: what was said to her and her answers, latest first."""
 
     def link(page: int, flagged: bool, text: str, *, here: bool = False) -> str:
         if here:
@@ -425,16 +424,10 @@ def conversations_page(view: LogView, *, notice: str = "", error: str = "") -> s
         if view.keep_days
         else "She keeps them until you delete them."
     )
-    filters = " · ".join(
-        (
-            link(1, False, f"All ({found.conversations})", here=not view.flagged),
-            link(
-                1,
-                True,
-                f"Where a safety screen stepped in ({found.flagged})",
-                here=view.flagged,
-            ),
-        )
+    filters = (
+        link(1, False, f"All ({found.conversations})", here=not view.flagged)
+        + " · "
+        + link(1, True, f"Where a safety screen stepped in ({found.flagged})", here=view.flagged)
     )
     if view.conversations:
         listed = "".join(_conversation(conversation) for conversation in view.conversations)
@@ -443,10 +436,12 @@ def conversations_page(view: LogView, *, notice: str = "", error: str = "") -> s
     else:
         listed = "<section><p>Nothing is written down yet.</p></section>"
     newer = link(view.page - 1, view.flagged, "← Newer") if view.page > 1 else "<span></span>"
-    older = link(view.page + 1, view.flagged, "Older →") if view.page < view.pages else ""
+    older = (
+        link(view.page + 1, view.flagged, "Older →") if view.page < view.pages else "<span></span>"
+    )
     pager = (
         f'<p class="pager">{newer}<span class="meta">Page {view.page} of {view.pages}</span>'
-        f"{older or '<span></span>'}</p>"
+        f"{older}</p>"
         if view.pages > 1
         else ""
     )
@@ -454,7 +449,7 @@ def conversations_page(view: LogView, *, notice: str = "", error: str = "") -> s
         f"""<details><summary>Delete every conversation</summary>
 <p class="help">For good: they cannot be brought back.</p>
 <form method="post" action="/conversations/clear">
-<input type="hidden" name="token" value="{_e(view.token)}">
+{_token(view.token)}
 <label class="check"><input type="checkbox" name="sure" required>
 <span>Yes, delete all {_count(found.conversations, "conversation")}</span></label>
 <div class="buttons"><button>Delete them</button></div></form></details>"""

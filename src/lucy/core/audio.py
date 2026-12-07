@@ -1,14 +1,7 @@
-"""PCM audio value type and the small amount of DSP Lucy needs.
+"""The :class:`Pcm` audio type (mono int16 LE) and Lucy's small DSP helpers.
 
-Everything in Lucy moves audio around as :class:`Pcm`: mono, signed 16-bit,
-little-endian samples plus a sample rate. Keeping one canonical format means
-no adapter ever has to guess what it was handed.
-
-A clip can also carry :class:`Cue` regions, like the cue regions of a WAV file:
-labelled stretches that say what part of the sound is (a honk, a chime, a pause
-for a move). They follow the audio through joins, so Lucy's motors
-(:mod:`lucy.core.motion`) know when she honks, and when to make a move she was
-asked for, even inside a pre-rendered line.
+:class:`Cue` regions label parts of a clip (honk, chime, move) and survive joins, so
+the motors (:mod:`lucy.core.motion`) can follow them inside pre-rendered lines.
 """
 
 import io
@@ -33,9 +26,9 @@ class CueKind(StrEnum):
     HONK = "honk"
     """A goose call, which Lucy flaps through."""
     CHIME = "chime"
-    """An earcon: a tone, not Lucy's voice, so her beak stays shut."""
+    """An earcon, not her voice: the beak stays shut."""
     MOVE = "move"
-    """A pause in which Lucy makes a move on purpose (:mod:`lucy.core.moves`)."""
+    """A pause for a deliberate move (:mod:`lucy.core.moves`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,14 +39,11 @@ class Cue:
     start_s: float
     duration_s: float
     move: Move | None = None
-    """Which move, for a :attr:`CueKind.MOVE` cue."""
+    """For a :attr:`CueKind.MOVE` cue."""
 
     @property
     def end_s(self) -> float:
         return self.start_s + self.duration_s
-
-    def shifted(self, seconds: float) -> "Cue":
-        return replace(self, start_s=self.start_s + seconds)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +61,7 @@ class Pcm:
 
     @classmethod
     def from_float(cls, samples: npt.NDArray[np.floating], sample_rate: int) -> Self:
-        """Build from float samples in [-1.0, 1.0] (values outside are clipped)."""
+        """From float samples in [-1.0, 1.0]; values outside are clipped."""
         clipped = np.clip(samples, -1.0, 1.0) * (_INT16_FULL_SCALE - 1)
         return cls(clipped.astype("<i2").tobytes(), sample_rate)
 
@@ -87,7 +77,7 @@ class Pcm:
         return np.frombuffer(self.data, dtype="<i2")
 
     def cued(self, kind: CueKind) -> "Pcm":
-        """This clip, marked from start to end as ``kind``."""
+        """This clip, cued whole as ``kind``."""
         return replace(self, cues=(*self.cues, Cue(kind, 0.0, self.duration)))
 
     def __add__(self, other: "Pcm") -> "Pcm":
@@ -104,7 +94,7 @@ class Pcm:
 
 
 def join(parts: Iterable[Pcm], sample_rate: int) -> Pcm:
-    """``parts`` one after another as a single clip, with their cues moved to match."""
+    """Concatenate ``parts``, shifting their cues."""
     data: list[bytes] = []
     cues: list[Cue] = []
     offset = 0.0
@@ -112,26 +102,27 @@ def join(parts: Iterable[Pcm], sample_rate: int) -> Pcm:
         if part.sample_rate != sample_rate:
             raise ValueError(f"cannot join {part.sample_rate} Hz audio to {sample_rate} Hz audio")
         data.append(part.data)
-        cues += (cue.shifted(offset) for cue in part.cues)
+        cues += (replace(cue, start_s=cue.start_s + offset) for cue in part.cues)
         offset += part.duration
     return Pcm(b"".join(data), sample_rate, tuple(cues))
 
 
 def amplify(pcm: Pcm, gain: float) -> Pcm:
-    """Scale the volume by ``gain`` (1.0 leaves it unchanged), clipping at full scale."""
+    """Scale by ``gain``, keeping cues. Above 1.0, peaks are soft-limited, not clipped."""
     if gain == 1.0:
         return pcm
-    samples = pcm.samples().astype(np.float32) * gain
-    clipped = np.clip(samples, -_INT16_FULL_SCALE, _INT16_FULL_SCALE - 1)
-    return Pcm(clipped.astype("<i2").tobytes(), pcm.sample_rate, pcm.cues)
+    if gain < 1.0:
+        samples = pcm.samples().astype(np.float32) * gain
+        clipped = np.clip(samples, -_INT16_FULL_SCALE, _INT16_FULL_SCALE - 1)
+        return Pcm(clipped.astype("<i2").tobytes(), pcm.sample_rate, pcm.cues)
+    limited = soft_limit(pcm.samples().astype(np.float64) * (gain / _INT16_FULL_SCALE), knee=0.85)
+    return replace(Pcm.from_float(limited, pcm.sample_rate), cues=pcm.cues)
 
 
 def soft_limit(samples: npt.NDArray[np.floating], knee: float = 0.5) -> npt.NDArray[np.float64]:
-    """Round off peaks smoothly instead of clipping them: never beyond full scale (1.0).
+    """Round off peaks above ``knee`` with a tanh curve, never past 1.0.
 
-    Samples up to ``knee`` pass unchanged. Louder ones are squeezed into the room left
-    between the knee and full scale (a tanh curve, which starts with the same slope, so
-    there is no kink). Clipping sounds harsh; this keeps loud audio clean.
+    tanh starts at slope 1, so there is no kink at the knee.
     """
     out = np.asarray(samples, dtype=np.float64).copy()
     magnitude = np.abs(out)
@@ -141,23 +132,23 @@ def soft_limit(samples: npt.NDArray[np.floating], knee: float = 0.5) -> npt.NDAr
     return out
 
 
-def adjust_volume(pcm: Pcm, db: float) -> Pcm:
-    """``pcm`` made ``db`` decibels louder (or quieter, below 0), keeping its cues.
+def minimum_phase(log_magnitude: npt.NDArray[np.float64]) -> npt.NDArray[np.complex128]:
+    """Minimum-phase log spectrum for a natural-log magnitude (rfft bins), via the cepstrum.
 
-    Lucy's voice has only a few decibels of room below full scale, so above 0 dB the
-    loudest peaks are rounded off (:func:`soft_limit`) rather than clipped: she sounds
-    louder, not harsh.
+    The imaginary part is the phase. Minimum phase makes resonances ring only after a
+    sound, like real ones, not before it too. Used by :mod:`lucy.core.honk` and
+    :mod:`lucy.core.goose_voice`.
     """
-    if db == 0.0 or pcm.frames == 0:
-        return pcm
-    samples = pcm.samples().astype(np.float64) * (10.0 ** (db / 20.0) / _INT16_FULL_SCALE)
-    if db > 0:
-        samples = soft_limit(samples)
-    return replace(Pcm.from_float(samples, pcm.sample_rate), cues=pcm.cues)
+    n = 2 * (log_magnitude.size - 1)
+    cepstrum = np.fft.irfft(log_magnitude, n)
+    cepstrum[1 : n // 2] *= 2.0
+    cepstrum[n // 2 + 1 :] = 0.0
+    spectrum: npt.NDArray[np.complex128] = np.fft.rfft(cepstrum)
+    return spectrum
 
 
 def level_dbfs(pcm: Pcm) -> float:
-    """RMS level relative to full scale; :data:`SILENCE_DBFS` for empty or silent audio."""
+    """RMS level in dBFS; :data:`SILENCE_DBFS` for empty or silent audio."""
     if pcm.frames == 0:
         return SILENCE_DBFS
     samples = pcm.samples().astype(np.float32) / _INT16_FULL_SCALE
@@ -168,11 +159,10 @@ def level_dbfs(pcm: Pcm) -> float:
 def trim_silence(
     pcm: Pcm, threshold_dbfs: float, *, frame_s: float = 0.02, pad_s: float = 0.15
 ) -> Pcm:
-    """Drop leading and trailing frames quieter than ``threshold_dbfs``.
+    """Drop leading and trailing frames quieter than ``threshold_dbfs``, keeping ``pad_s``.
 
-    Shorter uploads transcribe faster, and Whisper is far less prone to
-    hallucinating words into silence it never receives. ``pad_s`` of context is
-    kept on each side so soft consonants at the edges survive.
+    Faster uploads, and Whisper hallucinates less without silence. The pad keeps soft
+    consonants at the edges.
     """
     frame = max(1, round(frame_s * pcm.sample_rate))
     count = pcm.frames // frame
@@ -196,13 +186,10 @@ def chime(
     volume: float = 0.25,
     overtone: float = 0.0,
 ) -> Pcm:
-    """Render a short sequence of ``(frequency_hz, seconds)`` notes, peaking at ``volume``.
+    """Render ``(frequency_hz, seconds)`` notes peaking at ``volume``, cued as a chime.
 
-    Each note gets a raised-cosine envelope so there are no clicks. ``overtone`` adds the
-    octave above each note at that fraction of its loudness: a brighter tone that a small
-    speaker plays louder than a pure sine. Used for the tiny "I'm listening" / "got it"
-    earcons, which are generated at start-up rather than shipped as binary assets. The
-    result is cued as a chime, so Lucy's beak stays shut while it plays.
+    Raised-cosine envelopes avoid clicks. ``overtone`` adds the octave at that fraction,
+    which a small speaker plays louder than a pure sine.
     """
     parts: list[npt.NDArray[np.float64]] = []
     for frequency, seconds in notes:

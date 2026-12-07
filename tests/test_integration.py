@@ -63,11 +63,9 @@ async def test_full_turn_with_real_voice() -> None:
 
 
 async def test_the_goose_voice_keeps_her_pace() -> None:
-    """Piper speaks more slowly by what the goose voice then speeds it up by, so the same
-    sentences take as long as in her plain voice (and the slowed voice shares the model).
+    """Piper is pre-slowed by what the goose voice speeds up, so durations match.
 
-    Within 6%: Piper's timing varies a little from one rendering to the next, and from one
-    voice to another (the pace is measured for the voice Lucy ships with).
+    Within 6%: Piper's timing varies between renderings and voices.
     """
     assert VOICE is not None
     sentences = [

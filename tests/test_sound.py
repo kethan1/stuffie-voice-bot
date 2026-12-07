@@ -1,4 +1,4 @@
-"""The PortAudio adapters, driven by a simulated audio thread instead of a sound card."""
+"""PortAudio adapters, driven by a simulated audio thread."""
 
 import asyncio
 import dataclasses
@@ -13,10 +13,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
+from lucy.adapters import sound, sound_cards
+from lucy.adapters.sound import SoundDeviceMicrophone, SoundDeviceSpeaker
 from lucy.core.audio import Pcm
 from lucy.core.errors import AudioDeviceError
+from lucy.core.volume import VolumeSettings
 from tests.fakes import until
 
 BLOCK = 64  # frames per callback
@@ -43,12 +47,12 @@ class FakeStream:
         self.blocksize = blocksize
         self.output = bytearray()
         self.feed = [bytes([i % 256, 0]) * blocksize for i in range(1000)]
-        self.timing: Any = None  # PortAudio's time info, as the callback is handed it
+        self.timing: Any = None  # PortAudio time info passed to the callback
         self.start_error: Exception | None = None
         self.unplug_at_start = False
         self.unplugged = False
         self.stalled = False
-        self.let_go = threading.Event()  # set when PortAudio gives up on a stalled stream
+        self.let_go = threading.Event()  # set when PortAudio gives up on a stall
         self.closed = False
         self._running = threading.Event()
         self._thread: threading.Thread | None = None
@@ -71,24 +75,23 @@ class FakeStream:
                 self.tick()
             time.sleep(0.0005)
         if self.finished_callback is not None:
-            self.finished_callback()  # as PortAudio does, however the stream came to stop
+            self.finished_callback()  # PortAudio calls it however the stream stopped
 
     def tick(self) -> None:
         raise NotImplementedError
 
     def unplug(self) -> None:
-        """The sound card goes away: PortAudio's audio thread gives up."""
+        """Card gone; PortAudio's audio thread gives up."""
         self.unplugged = True
         self._running.clear()
 
     def stall(self) -> None:
-        """The sound card goes away, as ALSA shows it: nothing more is asked for, and
-        PortAudio says nothing (and cannot stop the stream) until it gives up, much later."""
+        """Card gone as on ALSA: callbacks stop, PortAudio stays silent (and can't stop it)."""
         self.stalled = True
 
     def stop(self) -> None:
         if self.stalled:
-            self.let_go.wait(5.0)  # (a failing test must not leave this thread waiting for ever)
+            self.let_go.wait(5.0)  # bounded, so a failing test can't hang this thread
         self._running.clear()
         if self._thread:
             self._thread.join()
@@ -114,15 +117,12 @@ class FakeInput(FakeStream):
 
 @pytest.fixture
 def sounddevice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> types.SimpleNamespace:
-    """A stand-in for the ``sounddevice`` module.
+    """Fake ``sounddevice``.
 
-    ``fail``: no stream can be opened. ``listed``: the sound cards are on PortAudio's list.
-    ``plugged_in``: they are there to be found when it lists them again (``lists`` counts).
-    ``default``: the name of PortAudio's default device on ALSA (None: not on ALSA).
-    ``cards``: /proc/asound, empty until a test plugs cards in. ``card_at_open``: the
-    card ALSA's default device named as each stream opened.
+    ``fail``: opens fail. ``listed``: cards are on PortAudio's list. ``plugged_in``: found on
+    re-list (``lists`` counts). ``default``: PortAudio's ALSA default name (None: not ALSA).
+    ``cards``: /proc/asound. ``card_at_open``: ALSA default card at each open.
     """
-    from lucy.adapters import sound, sound_cards
 
     monkeypatch.setattr(sound_cards, "PROC_ASOUND", tmp_path)
     monkeypatch.setattr(sound_cards, "_router", sound_cards._Router())
@@ -184,7 +184,7 @@ def sounddevice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> types.Simple
 
 
 class _NoPortAudio(importlib.abc.MetaPathFinder):
-    """Fails ``import sounddevice`` the way it fails on Linux without libportaudio2."""
+    """Fails ``import sounddevice`` as on Linux without libportaudio2."""
 
     def find_spec(self, fullname: str, *_: Any) -> None:
         if fullname == "sounddevice":
@@ -192,8 +192,6 @@ class _NoPortAudio(importlib.abc.MetaPathFinder):
 
 
 def test_missing_portaudio_says_how_to_install_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     monkeypatch.delitem(sys.modules, "sounddevice", raising=False)
     monkeypatch.setattr(sys, "meta_path", [_NoPortAudio(), *sys.meta_path])
     with pytest.raises(AudioDeviceError, match="apt install libportaudio2"):
@@ -205,8 +203,6 @@ def clip(value: int, frames: int) -> Pcm:
 
 
 async def test_speaker_plays_clips_back_to_back(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     first = speaker.enqueue(clip(1, 100))
     second = speaker.enqueue(clip(2, 50))
@@ -220,8 +216,6 @@ async def test_speaker_plays_clips_back_to_back(sounddevice: types.SimpleNamespa
 
 
 async def test_stop_silences_and_cancels(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     long = speaker.enqueue(clip(3, 8_000 * 60))
     await until(lambda: bool(sounddevice.streams) and b"\x03" in sounddevice.streams[0].output)
@@ -232,8 +226,6 @@ async def test_stop_silences_and_cancels(sounddevice: types.SimpleNamespace) -> 
 
 
 async def test_cancelled_clip_is_skipped(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     await speaker.open()
     skipped = speaker.enqueue(clip(4, 10_000))
@@ -258,8 +250,6 @@ class Listener:
 async def test_speaker_says_when_each_clip_will_be_heard(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     listener = Listener()
     speaker = SoundDeviceSpeaker(
         sample_rate=8_000, blocksize=BLOCK, latency_s=0.2, listener=listener
@@ -282,8 +272,6 @@ async def test_speaker_says_when_each_clip_will_be_heard(
 async def test_speaker_uses_the_dac_time_when_portaudio_has_it(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     sounddevice.timing = types.SimpleNamespace(currentTime=100.0, outputBufferDacTime=100.03)
     listener = Listener()
     speaker = SoundDeviceSpeaker(
@@ -297,8 +285,6 @@ async def test_speaker_uses_the_dac_time_when_portaudio_has_it(
 
 
 async def test_stop_tells_the_listener(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     listener = Listener()
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, listener=listener)
     speaker.enqueue(clip(3, 8_000 * 60))
@@ -309,8 +295,6 @@ async def test_stop_tells_the_listener(sounddevice: types.SimpleNamespace) -> No
 
 
 async def test_a_report_overtaken_by_stop_is_dropped(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     listener = Listener()
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, listener=listener)
     stale = speaker._generation
@@ -322,8 +306,6 @@ async def test_a_report_overtaken_by_stop_is_dropped(sounddevice: types.SimpleNa
 async def test_withdrawing_a_clip_part_way_tells_the_listener(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     listener = Listener()
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, listener=listener)
     playing = speaker.enqueue(clip(4, 8_000 * 60))
@@ -354,7 +336,6 @@ LOUD = 30_000  # a clip near full scale, as her voice arrives
 
 async def peak_of(speaker: Any, sounddevice: types.SimpleNamespace) -> int:
     """The loudest sample of a near-full-scale clip as the speaker plays it now."""
-    import numpy as np
 
     await asyncio.sleep(0.02)  # let a volume change reach the card
     clip = Pcm(np.full(256, LOUD, dtype="<i2").tobytes(), 8_000)
@@ -362,12 +343,6 @@ async def peak_of(speaker: Any, sounddevice: types.SimpleNamespace) -> int:
         sounddevice.streams[-1].output.clear()
     await asyncio.wait_for(speaker.enqueue(clip), 2.0)
     return int(np.abs(np.frombuffer(bytes(sounddevice.streams[-1].output), dtype="<i2")).max())
-
-
-def db_below(peak: int) -> float:
-    import math
-
-    return round(20 * math.log10(peak / LOUD), 1)
 
 
 @pytest.fixture
@@ -383,9 +358,6 @@ def speaker_with_mixer(
     high: float | None = 0.0,
     **settings: Any,
 ) -> Any:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-    from lucy.core.volume import VolumeSettings
-
     def make(card: str) -> FakeMixer:
         mixers.append(FakeMixer(card, low, high))
         return mixers[-1]
@@ -426,13 +398,12 @@ async def test_system_mixer_stops_at_its_limit_without_software_gain(
     sounddevice: types.SimpleNamespace, mixers: list[FakeMixer]
 ) -> None:
     speaker = speaker_with_mixer(sounddevice, mixers, low=-12.0)
-    speaker.set_volume(-15.0)  # the card stops at -12 dB: the other 12 dB in software
-    await peak_of(speaker, sounddevice)
+    speaker.set_volume(-15.0)  # the card stops at -12 dB, and software does not go further
+    original_peak = await peak_of(speaker, sounddevice)
     assert mixers[0].levels[-1] == -12.0
-    peak = await peak_of(speaker, sounddevice)
-    speaker.set_volume(9.0)
-    assert await peak_of(speaker, sounddevice) == peak
-    assert mixers[0].levels[-1] == -12.0
+    speaker.set_volume(9.0)  # louder again: up to speaker_max_db, and no further
+    assert await peak_of(speaker, sounddevice) == original_peak
+    assert mixers[0].levels[-1] == -3.0
     await speaker.close()
 
 
@@ -474,24 +445,18 @@ async def test_a_speaker_plugged_back_in_gets_her_volume_again(
 async def test_without_settings_the_speaker_plays_at_full_scale(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     assert await peak_of(speaker, sounddevice) == LOUD
     await speaker.close()
 
 
 async def test_rejects_mismatched_sample_rate(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=22_050)
     with pytest.raises(ValueError, match="22050"):
         speaker.enqueue(clip(1, 10))
 
 
 async def test_open_failure_fails_waiting_clips(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     sounddevice.fail = True
     speaker = SoundDeviceSpeaker(sample_rate=8_000)
     with pytest.raises(AudioDeviceError):
@@ -503,15 +468,13 @@ async def test_open_failure_fails_waiting_clips(sounddevice: types.SimpleNamespa
 async def test_an_unplugged_speaker_fails_what_was_queued(
     sounddevice: types.SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     listener = Listener()
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, listener=listener)
     playing = speaker.enqueue(clip(1, 8_000 * 60))
     waiting = speaker.enqueue(clip(2, 10))
     await until(lambda: len(listener.played) == 1)
     sounddevice.streams[0].unplug()
-    # Neither clip will ever be played: they fail now, instead of waiting for ever.
+    # Both clips fail now instead of waiting forever.
     for future in (playing, waiting):
         with pytest.raises(AudioDeviceError, match="stopped working"):
             await asyncio.wait_for(future, 2.0)
@@ -524,15 +487,13 @@ async def test_an_unplugged_speaker_fails_what_was_queued(
 async def test_a_speaker_plugged_back_in_plays_the_next_clip(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     await asyncio.wait_for(speaker.enqueue(clip(1, 10)), 2.0)
     sounddevice.streams[0].unplug()  # between two sounds, while Lucy is still awake
     await until(lambda: sounddevice.streams[0].closed)
     await asyncio.wait_for(speaker.enqueue(clip(2, 10)), 2.0)
     await speaker.close()
-    assert len(sounddevice.streams) == 2  # a new stream, with no restart and no doze
+    assert len(sounddevice.streams) == 2  # new stream, no restart or doze
     assert b"\x02\x00" * 10 in sounddevice.streams[1].output
     assert sounddevice.lists == 0  # it was on PortAudio's list all along
 
@@ -540,8 +501,6 @@ async def test_a_speaker_plugged_back_in_plays_the_next_clip(
 async def test_no_sound_while_the_speaker_is_unplugged_then_sound_again(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     await speaker.open()
     sounddevice.streams[0].unplug()
@@ -557,8 +516,6 @@ async def test_no_sound_while_the_speaker_is_unplugged_then_sound_again(
 async def test_a_speaker_unplugged_as_it_opens_is_noticed(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     # PortAudio reports the stream stopped before the event loop has been handed it.
     sounddevice.unplug_at_start = True
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
@@ -572,8 +529,7 @@ async def test_a_speaker_unplugged_as_it_opens_is_noticed(
 
 @pytest.fixture
 def quick_to_notice(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Count a stream as stalled after 50 ms without a callback, not a second."""
-    from lucy.adapters import sound
+    """Stall after 50 ms instead of 1 s."""
 
     monkeypatch.setattr(sound, "_STALLED_S", 0.05)
 
@@ -582,24 +538,22 @@ def quick_to_notice(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_stream_that_stops_asking_for_audio_is_replaced(
     sounddevice: types.SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     listener = Listener()
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, listener=listener)
     cut_off = speaker.enqueue(clip(1, 8_000 * 60))
     await until(lambda: len(listener.played) == 1)
     dead = sounddevice.streams[0]
-    dead.stall()  # unplugged in the middle of a sentence, and plugged straight back in
-    # PortAudio has not noticed, and no new sound is queued: the watchdog gives up on it.
+    dead.stall()  # unplugged mid-sentence and straight back in
+    # PortAudio hasn't noticed and nothing new is queued: the watchdog must catch it.
     with pytest.raises(AudioDeviceError, match="stopped working"):
         await asyncio.wait_for(cut_off, 2.0)
     assert listener.stops == 1
-    await asyncio.wait_for(speaker.enqueue(clip(2, 10)), 2.0)  # the next sound: a new stream
+    await asyncio.wait_for(speaker.enqueue(clip(2, 10)), 2.0)  # opens a new stream
     await until(lambda: b"\x02\x00" * 10 in sounddevice.streams[1].output)
-    assert not dead.closed  # PortAudio is still holding on to it, in the background
+    assert not dead.closed  # PortAudio still holds it, in the background
     dead.let_go.set()
     await until(lambda: dead.closed)
-    assert "did not close cleanly" not in caplog.text  # expected of a dead stream: not a warning
+    assert "did not close cleanly" not in caplog.text  # expected for a dead stream
     await speaker.close()
 
 
@@ -607,8 +561,6 @@ async def test_a_stream_that_stops_asking_for_audio_is_replaced(
 async def test_closing_does_not_wait_for_a_stream_that_has_stalled(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     await speaker.open()
     dead = sounddevice.streams[0]
@@ -623,8 +575,6 @@ async def test_closing_does_not_wait_for_a_stream_that_has_stalled(
 async def test_a_quiet_speaker_is_not_taken_for_a_stalled_one(
     sounddevice: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from lucy.adapters import sound
-
     monkeypatch.setattr(sound, "_STALLED_S", 0.2)
     speaker = sound.SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     await asyncio.wait_for(speaker.enqueue(clip(1, 10)), 2.0)
@@ -637,8 +587,6 @@ async def test_a_quiet_speaker_is_not_taken_for_a_stalled_one(
 async def test_closing_the_speaker_is_not_taken_for_unplugging(
     sounddevice: types.SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     await asyncio.wait_for(speaker.enqueue(clip(1, 10)), 2.0)
     await speaker.close()  # Lucy dozes: PortAudio reports this stream stopped, too
@@ -653,8 +601,6 @@ async def test_closing_the_speaker_is_not_taken_for_unplugging(
 async def test_close_survives_a_speaker_that_cannot_be_stopped(
     sounddevice: types.SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     await speaker.open()
     stream = sounddevice.streams[0]
@@ -668,8 +614,6 @@ async def test_close_survives_a_speaker_that_cannot_be_stopped(
 async def test_a_speaker_plugged_in_after_start_up_is_found(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     sounddevice.fail, sounddevice.listed = True, False  # Lucy started without her speaker
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     with pytest.raises(AudioDeviceError):
@@ -684,8 +628,6 @@ async def test_a_speaker_plugged_in_after_start_up_is_found(
 async def test_the_sound_cards_are_not_listed_again_while_recording(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceMicrophone, SoundDeviceSpeaker
-
     mic = SoundDeviceMicrophone(sample_rate=8_000, block_s=BLOCK / 8_000)
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK)
     await mic.start()
@@ -702,8 +644,6 @@ async def test_the_sound_cards_are_not_listed_again_while_recording(
 async def test_a_listed_speaker_that_will_not_open_is_not_looked_for(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     sounddevice.fail = True  # unplugged, but on the list: plugging it back in is enough
     speaker = SoundDeviceSpeaker(sample_rate=8_000)
     with pytest.raises(AudioDeviceError):
@@ -712,8 +652,6 @@ async def test_a_listed_speaker_that_will_not_open_is_not_looked_for(
 
 
 async def test_a_stream_that_will_not_start_is_closed(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     sounddevice.fail_start = True
     speaker = SoundDeviceSpeaker(sample_rate=8_000)
     with pytest.raises(AudioDeviceError, match="the device went away"):
@@ -735,8 +673,6 @@ def plug_in(cards: Path, number: int, card_id: str, *, record: bool = False) -> 
 async def test_a_different_speaker_is_used_when_hers_is_gone(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     plug_in(sounddevice.cards, 2, "LucyMic", record=True)
     plug_in(sounddevice.cards, 3, "UACDemoV10")  # LucySpeaker was swapped for this one
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, card="LucySpeaker")
@@ -754,8 +690,6 @@ async def test_a_different_speaker_is_used_when_hers_is_gone(
 async def test_a_speaker_swapped_while_lucy_is_awake_is_used_for_the_next_sound(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     plug_in(sounddevice.cards, 3, "LucySpeaker")
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, card="LucySpeaker")
     await asyncio.wait_for(speaker.enqueue(clip(1, 10)), 2.0)
@@ -772,15 +706,13 @@ async def test_a_speaker_swapped_while_lucy_is_awake_is_used_for_the_next_sound(
 async def test_with_no_speaker_anywhere_the_error_says_so(
     sounddevice: types.SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     sounddevice.fail = True
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, card="LucySpeaker")
     for value in range(3):
         with pytest.raises(AudioDeviceError, match="no speaker found: LucySpeaker and every USB"):
             await asyncio.wait_for(speaker.enqueue(clip(value, 10)), 2.0)
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
-    assert len(errors) == 1  # every sound tries again; it is said once
+    assert len(errors) == 1  # every sound retries; logged once
     sounddevice.fail = False
     plug_in(sounddevice.cards, 3, "UACDemoV10")
     await asyncio.wait_for(speaker.enqueue(clip(4, 10)), 2.0)
@@ -790,7 +722,6 @@ async def test_with_no_speaker_anywhere_the_error_says_so(
 
 async def test_a_gone_speaker_is_not_asked_for(sounddevice: types.SimpleNamespace) -> None:
     """PortAudio can abort the process when asked to open a card that has just gone."""
-    from lucy.adapters.sound import SoundDeviceSpeaker
 
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, card="LucySpeaker")
     with pytest.raises(AudioDeviceError, match="no speaker found"):
@@ -803,9 +734,8 @@ async def test_a_gone_speaker_is_not_asked_for(sounddevice: types.SimpleNamespac
 async def test_a_list_made_without_the_speaker_is_made_again(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    """PortAudio listed the cards while ALSA's default had no speaker behind it, so its
-    default output is a raw card that cannot convert sample rates. That list is stale."""
-    from lucy.adapters.sound import SoundDeviceSpeaker
+    """ALSA's default had no card at listing, so PortAudio fell back to a raw card that
+    can't resample: that list is stale."""
 
     sounddevice.fail, sounddevice.default = True, "UACDemoV1.0: USB Audio (hw:3,0)"
 
@@ -821,8 +751,6 @@ async def test_a_list_made_without_the_speaker_is_made_again(
 
 
 async def test_a_named_device_is_not_routed(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceSpeaker
-
     plug_in(sounddevice.cards, 3, "UACDemoV10")
     speaker = SoundDeviceSpeaker(sample_rate=8_000, blocksize=BLOCK, device="Jieli")
     await asyncio.wait_for(speaker.enqueue(clip(1, 10)), 2.0)
@@ -831,8 +759,6 @@ async def test_a_named_device_is_not_routed(sounddevice: types.SimpleNamespace) 
 
 
 async def test_microphone_records_until_stopped(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceMicrophone
-
     mic = SoundDeviceMicrophone(sample_rate=8_000, block_s=BLOCK / 8_000, max_seconds=1.0)
     await mic.start()
     await until(lambda: len(sounddevice.streams[0].feed) < 900)
@@ -844,8 +770,6 @@ async def test_microphone_records_until_stopped(sounddevice: types.SimpleNamespa
 
 
 async def test_microphone_open_failure(sounddevice: types.SimpleNamespace) -> None:
-    from lucy.adapters.sound import SoundDeviceMicrophone
-
     sounddevice.fail = True
     with pytest.raises(AudioDeviceError):
         await SoundDeviceMicrophone().start()
@@ -854,8 +778,6 @@ async def test_microphone_open_failure(sounddevice: types.SimpleNamespace) -> No
 async def test_a_different_microphone_is_used_when_hers_is_gone(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceMicrophone
-
     plug_in(sounddevice.cards, 2, "Device", record=True)
     mic = SoundDeviceMicrophone(sample_rate=8_000, block_s=BLOCK / 8_000, card="LucyMic")
     await mic.start()
@@ -866,8 +788,6 @@ async def test_a_different_microphone_is_used_when_hers_is_gone(
 async def test_a_microphone_plugged_in_after_start_up_is_found(
     sounddevice: types.SimpleNamespace,
 ) -> None:
-    from lucy.adapters.sound import SoundDeviceMicrophone
-
     sounddevice.fail, sounddevice.listed, sounddevice.plugged_in = True, False, True
     mic = SoundDeviceMicrophone(sample_rate=8_000, block_s=BLOCK / 8_000)
     await mic.start()

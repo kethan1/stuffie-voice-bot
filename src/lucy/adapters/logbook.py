@@ -1,33 +1,16 @@
-"""Lucy's logbook: every conversation, kept in an SQLite file for the grown-ups who look after her.
+"""SQLite logbook of every conversation, for grown-ups (setup mode's Conversations page).
 
-What is in it
-    One row per turn in which Lucy heard words: what the child said, as it was
-    transcribed; what Lucy said out loud; how the turn ended; and, if a safety screen
-    stepped in, why. That includes what a screen answered for her, so a grown-up can
-    see that a child said something that needs one. No audio is ever kept, and turns
-    without words (a tap, "I didn't hear that", her greeting) are not rows.
-
-Who reads it
-    Grown-ups, on the Conversations page of setup mode (:mod:`lucy.setup`). Lucy never
-    does: her own memory (:mod:`lucy.core.conversation`) is still RAM only, and still
-    forgets. Rows older than ``keep_days`` are deleted as new conversations begin.
-
-Never in a child's way
-    :meth:`Logbook.record` hands the row to one worker thread and returns, so the SD
-    card is written after the turn and off the event loop. If the file cannot be
-    written, that is logged once and costs nothing else.
-
-Safe to unplug
-    The file is opened for each operation and closed again, with SQLite's defaults
-    (a rollback journal, ``synchronous=FULL``): a power cut leaves the row before or
-    the row after, never a broken file, and nothing is held open while Lucy idles.
-    Two processes use it, never at once: Lucy (as ``lucy``) writes, and setup mode
-    (as root, while Lucy rests) reads and deletes. Setup mode never creates the file,
-    so it always belongs to Lucy. Deleted rows are overwritten (``secure_delete``).
-
-The file is mode 600 in a directory only Lucy and root can enter
-(``StateDirectory=`` in lucy.service). It is not encrypted: whoever holds the SD card,
-or Lucy's setup card, can read it.
+* One row per turn with words: transcript, Lucy's reply, outcome, and any safety screen's
+  reason (including what it answered). No audio; wordless turns aren't logged.
+* Lucy never reads it; her memory (:mod:`lucy.core.conversation`) stays RAM-only. Rows older
+  than ``keep_days`` are pruned as conversations begin.
+* :meth:`Logbook.record` hands off to one worker thread, so SD writes are off the event loop;
+  write failures are logged once.
+* Opened per operation with SQLite defaults (rollback journal, ``synchronous=FULL``): power
+  cuts can't corrupt it, nothing is held open while idle. Lucy writes; setup mode (root, while
+  Lucy rests) reads and deletes but never creates it, so Lucy owns it. ``secure_delete`` on.
+* Mode 600 in a lucy/root-only ``StateDirectory=``. Not encrypted: whoever has the SD card can
+  read it.
 """
 
 import contextlib
@@ -63,8 +46,7 @@ CREATE INDEX IF NOT EXISTS turns_by_conversation ON turns (conversation, id);
 CREATE INDEX IF NOT EXISTS turns_by_time ON turns (at);
 """
 _COLUMNS = "conversation, at, heard, said, outcome, concern, reasons, drafted"
-# A logbook from before Lucy lost her offline brain also has a ``brain`` column, which is
-# left alone: it has a default, and nothing reads it.
+# Older logbooks also have a defaulted, unused ``brain`` column; it is left alone.
 
 
 class LogbookError(LucyError):
@@ -119,31 +101,31 @@ class Logbook:
         keep_days: int = 30,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        """``keep_days``: rows older than this are deleted as conversations begin; 0 keeps all."""
+        """``keep_days``: prune rows older than this as conversations begin; 0 keeps all."""
         self.path = path
         self._keep_s = keep_days * DAY_S
         self._clock = clock
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="logbook")
         # The rest is only touched on the writer's thread.
-        self._era: int | None = None  # the conversation being written, as the pipeline counts
-        self._number = 0  # ... and as the file numbers it, which carries on across restarts
+        self._era: int | None = None  # conversation number as the pipeline counts it
+        self._number = 0  # ... and as the file numbers it (continues across restarts)
         self._failing = False
 
     # -- writing: the TurnLog port ---------------------------------------------------------
 
     def record(self, turn: TurnRecord) -> None:
-        """Write ``turn`` down in the background. Returns at once."""
+        """Write ``turn`` in the background; returns at once."""
         self._writer.submit(self._write, turn, self._clock())
 
     def close(self) -> None:
-        """Wait for whatever is still being written. Nothing can be recorded afterwards."""
+        """Wait for pending writes; nothing can be recorded afterwards."""
         self._writer.shutdown(wait=True)
 
     def _write(self, turn: TurnRecord, at: float) -> None:
         try:
             with self._open(create=True) as db:
                 number = self._number
-                if turn.conversation != self._era:  # a new conversation, or Lucy's first row
+                if turn.conversation != self._era:  # new conversation, or first row
                     if self._keep_s > 0:
                         db.execute("DELETE FROM turns WHERE at < ?", (at - self._keep_s,))
                     number = db.execute(
@@ -163,7 +145,7 @@ class Logbook:
                     ),
                 )
             self._era, self._number = turn.conversation, number
-        except Exception as error:  # never the words themselves: only what went wrong
+        except Exception as error:  # log the error, never the words
             if not self._failing:
                 log.warning(
                     "cannot write Lucy's logbook at %s (%s: %s); conversations are not "
@@ -178,8 +160,7 @@ class Logbook:
             self._failing = False
             log.info("Lucy's logbook can be written again")
 
-    # -- reading and deleting: setup mode's Conversations page, and lucy doctor ------------
-    # These block for a moment on the SD card, so call them through asyncio.to_thread.
+    # -- reading and deleting (setup mode, lucy doctor); blocking, use asyncio.to_thread --
 
     def summary(self) -> Summary:
         if not self._written():
@@ -196,10 +177,7 @@ class Logbook:
     def conversations(
         self, *, limit: int = 10, offset: int = 0, flagged: bool = False
     ) -> list[LoggedConversation]:
-        """Conversations, the latest first, each with its turns in the order they were said.
-
-        ``flagged``: only those in which a safety screen stepped in.
-        """
+        """Latest conversations first, turns in order; ``flagged``: only screened ones."""
         if not self._written():
             return []
         only = "HAVING MAX(concern != '') " if flagged else ""
@@ -222,18 +200,18 @@ class Logbook:
         return [LoggedConversation(number, tuple(turns[number])) for number in numbers]
 
     def clear(self) -> int:
-        """Delete every row, for good. Returns how many turns there were."""
+        """Delete every row; return how many there were."""
         if not self._written():
             return 0
         with self._reading() as db:
             removed = db.execute("DELETE FROM turns").rowcount
             db.commit()
             with contextlib.suppress(sqlite3.Error):  # the rows are gone either way
-                db.execute("VACUUM")  # hand the freed (and zeroed) pages back to the card
+                db.execute("VACUUM")  # return the freed (zeroed) pages to the card
         return int(removed)
 
     def check(self) -> Summary:
-        """Open the file as a write would, making it if need be, and count what is in it."""
+        """Open (creating if needed) as a write would, and summarize."""
         try:
             with self._open(create=True):
                 pass
@@ -244,11 +222,9 @@ class Logbook:
     # -- the file --------------------------------------------------------------------------
 
     def _written(self) -> bool:
-        """Whether Lucy has started her logbook yet. Raises LogbookError if that cannot be
-        told, as when its folder is closed to this user: that is not the same as no logbook,
-        and whoever asked (setup mode's page, lucy doctor) should say so."""
+        """Whether the file exists; LogbookError if unknowable (e.g. folder closed to us)."""
         try:
-            self.path.stat()  # not exists(): what it makes of a closed folder varies by Python
+            self.path.stat()  # not exists(): its handling of a closed folder varies by Python
         except FileNotFoundError:
             return False
         except OSError as error:
@@ -265,18 +241,17 @@ class Logbook:
 
     @contextlib.contextmanager
     def _open(self, *, create: bool = False) -> Iterator[sqlite3.Connection]:
-        """The database, inside one transaction, closed again afterwards."""
+        """The database in one transaction, closed afterwards."""
         path = self.path.resolve()
         fresh = create and not path.exists()
         if fresh:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Without ``create`` a missing file is an error: setup mode (root) must never be the
-        # one to make it, or Lucy could not write to it afterwards.
+        # Setup mode (root) must never create it, or Lucy couldn't write to it.
         mode = "rwc" if create else "rw"
         db = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=5.0)
         try:
             if fresh:
-                os.chmod(path, 0o600)  # children's words: for Lucy and root only
+                os.chmod(path, 0o600)  # children's words: Lucy and root only
             db.execute("PRAGMA secure_delete = ON")
             db.executescript(_SCHEMA)
             with db:

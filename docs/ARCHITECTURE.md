@@ -113,7 +113,7 @@ configuration, and `lucy.app` wires them into the core.
                  │       │                  │  remembers:   Conversation, NoteTaker       │
                  │       ▼                  ▼                                           │
                  │  PowerControl,     SpeechToText, ChatModel, TextToSpeech,           │
-                 │  Indicator,        Moderator, Speaker, Microphone,     ◄── ports     │
+                 │  Indicator,        Screen, Speaker, Microphone,        ◄── ports     │
                  │  Prewarmable       Motors, PlaybackListener                         │
                  └──────────────▲──────────────────────────▲──────────────────────────┘
                                 │ implements               │ implements
@@ -978,9 +978,10 @@ services disabled, and the journal kept in RAM (no SD-card write wake-ups).
 *Why there is no cloud moderator:* Groq shut down `llama-guard-4-12b` on
 2026-03-05. Its replacement, `openai/gpt-oss-safeguard-20b`, is a preview
 model limited to 3 requests/minute (2K tokens/minute) on the free tier, so it
-cannot sit in front of every turn. The `Moderator` port makes adding one a
-small change if the team moves to a paid tier: implement `assess()` and wire
-it in `app.py`.
+cannot sit in front of every turn. The screens share one synchronous `Screen`
+port (`screen(text) -> Assessment`), since all three are regexes on the Pi.
+Adding a cloud moderator on a paid tier would mean making that port async
+again (the pipeline and `NoteScreen` are its only callers).
 
 ### 8.2 What leaves the device
 
@@ -1119,7 +1120,7 @@ and `mypy --strict`.
 * **Another cloud voice service:** implement `TextToSpeech.stream()` (yield
   PCM parts at the backup voice's sample rate) and build it in `build_voice`
   (`lucy/assembly.py`).
-* **A cloud moderator:** implement `Moderator.assess()` (see §8.1).
+* **A cloud moderator:** make the `Screen` port async and implement it (see §8.1).
 * **A different note-taker:** set `memory.model` and `memory.params` to any
   chat model the provider offers, ideally one with a rate limit of its own.
   Try it on conversations that mention a school, a last name, and a made-up

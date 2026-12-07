@@ -29,9 +29,8 @@ voices/$(VOICE).onnx:
 integration: voice
 	LUCY_TEST_VOICE=voices/$(VOICE).onnx uv run pytest -q tests/test_integration.py
 
-# -- on a laptop (dev.toml: laptop mic and speakers, Enter instead of the wing button) -----
-# API keys come from GROQ_API_KEY and SPEECHIFY_API_KEY, or a gitignored .env file.
-# `make run CONFIG=my.toml` uses another config.
+# -- on a laptop (dev.toml: laptop audio, Enter for the wing button) ----------------------
+# API keys: GROQ_API_KEY and SPEECHIFY_API_KEY, or a gitignored .env. Override: CONFIG=my.toml
 CONFIG := dev.toml
 LUCY = uv run lucy --config $(CONFIG)
 
@@ -47,15 +46,14 @@ say: voice
 voices:
 	$(LUCY) voices
 
-# Setup mode's settings page with pretend Wi-Fi, at http://127.0.0.1:8080 (Lucy speaks through
-# the laptop). It saves to setup-dev.toml, a copy of dev.toml, and API keys to
-# .lucy-setup-demo/; both are gitignored. A password of "wrong-password" pretends to fail.
+# Settings page with pretend Wi-Fi at http://127.0.0.1:8080. Saves to setup-dev.toml and
+# .lucy-setup-demo/ (both gitignored). The password "wrong-password" pretends to fail.
 setup: voice
 	[ -e setup-dev.toml ] || cp dev.toml setup-dev.toml
 	uv run lucy --config setup-dev.toml setup --demo
 
-# Re-resolve every dependency to its newest release that is at least two weeks old
-# (exclude-newer in pyproject.toml). uv.lock is universal: it also pins the Pi's aarch64 wheels.
+# Upgrade to the newest releases at least two weeks old (exclude-newer in pyproject.toml).
+# uv.lock is universal, so it also pins the Pi's aarch64 wheels.
 lock:
 	uv lock --upgrade
 

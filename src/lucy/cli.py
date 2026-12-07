@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from lucy import __version__
-from lucy.config import Config, default_config_path, load_config
+from lucy.config import EXIT_CONFIG, Config, default_config_path, load_config
 from lucy.core.errors import ConfigError, LucyError
 from lucy.platform.logs import configure_logging
 
@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as error:
         configure_logging("info")
         log.error("%s", error)
-        return 78  # EX_CONFIG
+        return EXIT_CONFIG
     configure_logging(args.log_level or config.log_level)
 
     try:
@@ -104,8 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                 return print_card(config, args.output)
     except ConfigError as error:
         log.error("%s", error)
-        return 78
-    except LucyError as error:  # e.g. voices while offline: one clear line, not a traceback
+        return EXIT_CONFIG
+    except LucyError as error:  # one clear line, not a traceback
         log.error("%s: %s", type(error).__name__, error)
         return 1
     except KeyboardInterrupt:
@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _trying(config: Config, *, voice_id: str | None, goose_voice: float | None) -> Config:
-    """``config`` with another cloud voice or goose voice, to hear it before saving it."""
+    """``config`` with another cloud voice or goose level, to try before saving."""
     tts = config.tts
     if voice_id:
         tts = replace(tts, cloud=replace(tts.cloud, voice_id=voice_id))
@@ -126,20 +126,16 @@ def _trying(config: Config, *, voice_id: str | None, goose_voice: float | None) 
 
 
 async def _say(config: Config, text: str, *, on_device: bool) -> int:
-    from lucy.assembly import build_voice, load_on_device_voice, open_speaker, start_motion
+    from lucy.assembly import open_speaker, open_voice, start_motion
 
     async with AsyncExitStack() as stack:
-        puppeteer = await start_motion(config, stack)  # her beak and body move as she speaks
-        on_device_voice = await asyncio.to_thread(load_on_device_voice, config)
-        voice = build_voice(
-            config, on_device_voice, cloud=not on_device, moving=puppeteer is not None
-        )
-        stack.push_async_callback(voice.aclose)
+        puppeteer = await start_motion(config, stack)
+        voice = await open_voice(config, stack, cloud=not on_device, moving=puppeteer is not None)
         speaker = open_speaker(config, voice.tts.sample_rate, listener=puppeteer)
         stack.push_async_callback(speaker.close)
         print(f"voice: {voice.name}")
         played = None
-        async with aclosing(voice.tts.stream(text)) as parts:  # streamed, as Lucy speaks
+        async with aclosing(voice.tts.stream(text)) as parts:
             async for part in parts:
                 played = speaker.enqueue(part)
         if played is not None:
@@ -167,7 +163,7 @@ async def _motors(config: Config, *, off: bool) -> int:
         print("Lucy has no motors in this config ([motors] enabled = false)")
         return 0
     try:
-        driver = await asyncio.to_thread(open_motors, config)  # both motors still, outputs off
+        driver = await asyncio.to_thread(open_motors, config)
     except OSError as error:
         raise ConfigError(f"cannot open the motors: {error}") from error
     try:
@@ -193,7 +189,7 @@ async def _voices(config: Config) -> int:
         await api.aclose()
     for entry in voices:
         mark = "*" if entry.get("id") == current else " "
-        # What a voice sounds like ("style:playful"), not what it is marketed for ("use-case:…").
+        # How it sounds ("style:playful"), not what it is marketed for ("use-case:…").
         traits = [
             tag.partition(":")[2]
             for tag in entry.get("tags") or ()

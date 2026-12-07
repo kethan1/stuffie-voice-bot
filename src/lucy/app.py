@@ -1,8 +1,6 @@
-"""``lucy run``: put Lucy together and let her answer her wing until she is told to stop.
+"""``lucy run``: wire the parts built by :mod:`lucy.assembly` into the core and systemd.
 
-Each part is built from the configuration by :mod:`lucy.assembly`. This module only
-connects them: the parts into the core (:class:`TurnPipeline` for one turn,
-:class:`Controller` for the wing button), and the whole into systemd.
+:class:`TurnPipeline` handles one turn; :class:`Controller` handles the wing button.
 """
 
 import asyncio
@@ -23,7 +21,7 @@ from lucy.assembly import (
     open_voice,
     start_motion,
 )
-from lucy.config import Config, read_system_prompt
+from lucy.config import EXIT_CONFIG, Config, read_system_prompt
 from lucy.core.controller import Controller, Earcons
 from lucy.core.conversation import Conversation
 from lucy.core.errors import ConfigError
@@ -40,8 +38,6 @@ from lucy.setup.handover import SetupHandover, hand_over_at_wake_up
 
 log = logging.getLogger(__name__)
 
-EXIT_CONFIG = 78  # EX_CONFIG: systemd is told not to restart on this (see lucy.service)
-
 
 async def run(config: Config, *, keyboard: bool = False) -> int:
     """Run Lucy until SIGTERM/SIGINT. Returns the process exit code."""
@@ -53,7 +49,7 @@ async def run(config: Config, *, keyboard: bool = False) -> int:
 
     async with AsyncExitStack() as stack:
         notifier.status("loading voice")
-        puppeteer = await start_motion(config, stack)  # her prompt says whether she can move
+        puppeteer = await start_motion(config, stack)  # first: the prompt depends on it
         indicator: Indicator = puppeteer or LogIndicator()
         system_prompt = read_system_prompt(config, LUCY.prompt(moving=puppeteer is not None))
         voice = await open_voice(config, stack, moving=puppeteer is not None)
@@ -64,33 +60,33 @@ async def run(config: Config, *, keyboard: bool = False) -> int:
         power = build_power(config)
         stack.push_async_callback(power.restore)
 
-        moderator, reply_screen = SafetyScreen(extra=config.safety.extra_patterns), ReplyFilter()
+        input_screen = SafetyScreen(extra=config.safety.extra_patterns)
+        reply_screen = ReplyFilter()
         conversation = Conversation(config.llm.history_exchanges)
         notes = NoteTaker(
             conversation,
             cloud.notes,
             max_words=config.memory.max_words,
             available=cloud.api.reachable,
-            screen=NoteScreen(moderator, reply_screen),
+            screen=NoteScreen(input_screen, reply_screen),
             log_notes=config.turn.log_transcripts,
         )
         stack.push_async_callback(notes.aclose)
         handover = SetupHandover(stop, enabled=config.setup.enabled)
         phrases = PhraseBook(LUCY.lines, tts)
-        voice.on_recovery(phrases.forget)  # lines cached in the on-device voice: render again
+        voice.on_recovery(phrases.forget)  # re-render lines cached in the on-device voice
         pipeline = TurnPipeline(
             stt=cloud.stt,
             chat=cloud.chat,
             tts=tts,
-            moderator=moderator,
+            input_screen=input_screen,
             reply_screen=reply_screen,
             speaker=speaker,
             indicator=indicator,
             phrases=phrases,
             conversation=conversation,
             notes=notes,
-            # Closed after the controller (the stack unwinds backwards), so the last turn's
-            # row is on the card before Lucy stops.
+            # Closed after the controller, so the last turn is logged before Lucy stops.
             logbook=open_logbook(config, stack),
             volume=Volume(speaker, config.volume),
             setup=handover,
@@ -137,24 +133,19 @@ async def run(config: Config, *, keyboard: bool = False) -> int:
 async def _serve(
     controller: Controller, button: Button, pipeline: TurnPipeline, stop: asyncio.Event
 ) -> int:
-    """Answer the wing button until Lucy is told to stop. Returns the exit code."""
+    """Answer the wing button until stopped. Returns the exit code."""
     serving = asyncio.create_task(controller.run(button), name="controller")
     stopping = asyncio.create_task(stop.wait(), name="stop")
     await asyncio.wait({serving, stopping}, return_when=asyncio.FIRST_COMPLETED)
     stopping.cancel()
-    if serving.done():
-        return await _explain_failure(serving, pipeline)
-    serving.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await serving
-    return 0
-
-
-async def _explain_failure(serving: asyncio.Task[None], pipeline: TurnPipeline) -> int:
-    """The controller stopped by itself: say so out loud, then report the exit status."""
-    error = serving.exception()
-    if error is None:
+    if not serving.done():
+        serving.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await serving
         return 0
+    if (error := serving.exception()) is None:
+        return 0
+    # The controller failed: say so out loud.
     log.error("Lucy stopped: %s", error, exc_info=error)
     with contextlib.suppress(Exception):
         await asyncio.wait_for(pipeline.say(Phrase.NEEDS_HELP), timeout=10.0)

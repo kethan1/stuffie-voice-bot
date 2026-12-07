@@ -5,10 +5,10 @@ After=NetworkManager.service lucy.service
 Wants=NetworkManager.service
 
 [Service]
-# Waits for a network (setup.offline_wait_s); if none connects, starts lucy-setup.service.
-# Does nothing when [setup] enabled or when_offline is false. "exec": boot does not wait for it.
-# It keeps root's capabilities (starting a unit needs them) but sees a read-only system, no
-# devices, and no network sockets: it only talks to NetworkManager and systemd over D-Bus.
+# Starts lucy-setup.service if no network connects within setup.offline_wait_s; no-op when
+# [setup] enabled or when_offline is false. "exec": boot does not wait for it.
+# Keeps root's capabilities (to start a unit) but has a read-only system, no devices, and no
+# network sockets: it only talks D-Bus to NetworkManager and systemd.
 Type=exec
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ExecStart=/opt/lucy/venv/bin/lucy --config /etc/lucy/config.toml setup --if-offline

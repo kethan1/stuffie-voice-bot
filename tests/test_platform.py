@@ -83,6 +83,8 @@ class TestConfig:
             ("[memory]\nnote = true\n", "unknown setting"),
             ("[logbook]\nkeep_days = -1\n", "logbook.keep_days"),
             ("[logbook]\nkeep_days = 7.5\n", "logbook.keep_days should be int"),
+            ("[tts]\nthreads = 0\n", "tts.threads must be at least 1"),
+            ("[motors]\nenabled = true\n[motors.motion]\nlead_s = 1\n", "motors.motion.lead_s"),
             ("[[oops", "not valid TOML"),
         ],
     )
@@ -91,6 +93,11 @@ class TestConfig:
         path.write_text(toml)
         with pytest.raises(ConfigError, match=message):
             load_config(path)
+
+    def test_motor_settings_are_checked_only_with_motors_fitted(self, tmp_path: Path) -> None:
+        path = tmp_path / "c.toml"
+        path.write_text("[motors.motion]\nlead_s = 1\n")
+        assert load_config(path).motors.motion.lead_s == 1
 
     def test_api_key_prefers_credential_then_environment_then_env_file(
         self, tmp_path: Path
@@ -176,7 +183,6 @@ class TestSystemd:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server:
             server.bind(path)
             notifier = SystemdNotifier({"NOTIFY_SOCKET": path, "WATCHDOG_USEC": "30000000"})
-            assert notifier.enabled
             assert notifier.watchdog_interval_s == 15.0
             notifier.ready("awake")
             assert server.recv(1024) == b"READY=1\nSTATUS=awake"
@@ -187,6 +193,5 @@ class TestSystemd:
 
     def test_silent_without_systemd(self) -> None:
         notifier = SystemdNotifier({})
-        assert not notifier.enabled
         assert notifier.watchdog_interval_s is None
         notifier.ready("nobody is listening")  # must not raise

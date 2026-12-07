@@ -1,4 +1,4 @@
-"""Writing files so that a power cut never leaves half of one behind."""
+"""Atomic file writes, so a power cut never leaves half a file."""
 
 import contextlib
 import os
@@ -6,11 +6,7 @@ from pathlib import Path
 
 
 def write_atomically(path: Path, text: str, mode: int) -> None:
-    """Replace ``path`` with ``text`` in one step: the old file or the new one, never a mix.
-
-    The file gets exactly ``mode`` (not reduced by the umask), and is on the card before
-    this returns.
-    """
+    """Atomically replace ``path`` with ``text``, fsynced, with exactly ``mode`` (no umask)."""
     temporary = path.with_name(f".{path.name}.tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:

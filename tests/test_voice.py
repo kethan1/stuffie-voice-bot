@@ -12,7 +12,13 @@ from lucy.assembly import Voice, build_voice
 from lucy.cli import _parser, _trying
 from lucy.config import Config, ConfigError, load_config
 from lucy.core.audio import CueKind, Pcm
-from lucy.core.errors import ContentRefused, RateLimited, ServiceError, ServiceUnreachable
+from lucy.core.errors import (
+    Backoff,
+    ContentRefused,
+    RateLimited,
+    ServiceError,
+    ServiceUnreachable,
+)
 from lucy.core.goose_voice import GooseVoice
 from lucy.core.honk import HonkingVoice
 from lucy.core.levelling import LevelledVoice
@@ -86,8 +92,7 @@ class TestSpeechify:
             bodies.append(json.loads(request.content))
             return httpx.Response(200, content=b"\x00\x00")
 
-        # 1.175 times as slowly is 85% of the usual rate. The text becomes SSML, so it is
-        # escaped: a stray "<" or "&" must not be read as a tag.
+        # 1.175x slower is an 85% rate. SSML text must escape "<" and "&".
         await parts_of(speechify(handler, slower=1.175), "Is 3 < 5? Yes & no.")
         await parts_of(speechify(handler, slower=1.0), "Is 3 < 5? Yes & no.")
         assert bodies[0]["input"] == (
@@ -200,6 +205,27 @@ class Rig:
         return (await render(self.voice, text)).data
 
 
+class TestBackoff:
+    def test_rests_after_a_failure_and_reports_recovery_once(self) -> None:
+        clock = Clock()
+        backoff = Backoff(60.0, clock)
+        resting = [backoff.resting]
+        assert not backoff.succeeded()
+        assert backoff.failed(ServiceError("503")) == 60.0
+        resting.append(backoff.resting)
+        clock.now = 60.0
+        resting.append(backoff.resting)
+        assert resting == [False, True, False]
+        assert backoff.succeeded()
+        assert not backoff.succeeded()
+
+    def test_a_rate_limit_can_only_lengthen_the_rest(self) -> None:
+        backoff = Backoff(60.0, Clock())
+        assert backoff.failed(RateLimited("slow", retry_after_s=120.0)) == 120.0
+        assert backoff.failed(RateLimited("slow", retry_after_s=5.0)) == 60.0
+        assert backoff.failed(RateLimited("slow", retry_after_s=5.0), 0.0) == 5.0
+
+
 class TestFallbackVoice:
     async def test_speaks_with_the_cloud_voice(self) -> None:
         rig = Rig(FakeTTS(parts=3, sample=b"\x01\x00"))
@@ -262,7 +288,7 @@ class TestFallbackVoice:
 
 
 class TestPiperPace:
-    """Piper's length scale slows it by less than it says: ``slower`` asks for what is meant."""
+    """Piper's length scale slows it less than its value, so ``slower`` compensates."""
 
     def test_no_change_is_no_change(self) -> None:
         assert slowed_length_scale(1.0, 1.0) == 1.0
@@ -288,10 +314,18 @@ def piper_at(rate: int = 22_050) -> FakeTTS:
 
 
 def honking(voice: Voice) -> HonkingVoice:
-    """Her voice inside the part that makes her moves, which is always outermost."""
+    """The HonkingVoice inside the outermost MovingVoice."""
     assert isinstance(voice.tts, MovingVoice)
     assert isinstance(voice.tts._tts, HonkingVoice)
     return voice.tts._tts
+
+
+def cloud_voice(voice: Voice) -> SpeechifySpeech:
+    assert voice.fallback is not None
+    primary = voice.fallback._primary
+    assert isinstance(primary, LevelledVoice)
+    assert isinstance(primary._tts, SpeechifySpeech)
+    return primary._tts
 
 
 class TestBuildVoice:
@@ -343,12 +377,11 @@ class TestBuildVoice:
         try:
             fallback = honking(voice)._tts
             assert isinstance(fallback, FallbackVoice)
-            assert voice.cloud is not None
-            # Each voice is brought to her usual loudness by itself, so the two match.
+            assert voice.fallback is fallback
+            # Each voice is levelled separately so the two match.
             assert isinstance(fallback._primary, LevelledVoice)
-            assert fallback._primary._tts is voice.cloud
             assert isinstance(fallback._backup, LevelledVoice)
-            assert voice.cloud.sample_rate == 22_050  # the speaker plays either voice
+            assert cloud_voice(voice).sample_rate == 22_050  # the speaker plays either voice
             assert voice.warmers == (voice.api,)
         finally:
             assert voice.api is not None
@@ -363,9 +396,8 @@ class TestBuildVoice:
             path.write_text(toml)
             voice = build_voice(load_config(path), piper_at())  # type: ignore[arg-type]
             try:
-                assert voice.cloud is not None
                 paced = f'<speak><prosody rate="{rate}">Hi.</prosody></speak>'
-                assert voice.cloud._paced("Hi.") == paced
+                assert cloud_voice(voice)._paced("Hi.") == paced
             finally:
                 assert voice.api is not None
                 await voice.api.aclose()

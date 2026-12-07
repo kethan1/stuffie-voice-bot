@@ -13,6 +13,7 @@ from lucy.core.audio import (
     chime,
     join,
     level_dbfs,
+    soft_limit,
     trim_silence,
 )
 from lucy.core.phrases import Phrase, PhraseBook
@@ -74,9 +75,18 @@ class TestCues:
         assert [cue.end_s for cue in line.cues] == pytest.approx([0.8, 1.2])
         assert join([], 1_000) == Pcm(b"", 1_000)
 
-    def test_louder_audio_keeps_its_cues(self) -> None:
+    def test_louder_or_quieter_audio_keeps_its_cues(self) -> None:
         honk = tone(0.1).cued(CueKind.HONK)
         assert amplify(honk, 0.5).cues == honk.cues
+        assert amplify(honk, 2.0).cues == honk.cues
+
+
+def test_soft_limit_is_smooth_and_bounded() -> None:
+    x = np.linspace(-4, 4, 8001)
+    y = soft_limit(x)
+    assert np.all(np.abs(y) < 1.0)
+    assert np.array_equal(y[np.abs(x) <= 0.5], x[np.abs(x) <= 0.5])
+    assert np.all(np.diff(y) > 0)  # never folds back on itself
 
 
 class TestPhraseBook:

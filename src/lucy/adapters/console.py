@@ -1,8 +1,5 @@
-"""Stand-ins for the wing button and the motors, for development and bring-up.
-
-``lucy run --keyboard`` turns the Enter key into the push-to-talk button, so
-the whole voice loop can be tested over SSH (or on a laptop) before any wiring
-is done.
+"""Stand-ins for the wing button and motors (``lucy run --keyboard``), for testing over SSH
+or on a laptop without wiring.
 """
 
 import asyncio
@@ -17,7 +14,7 @@ log = logging.getLogger(__name__)
 
 
 class KeyboardButton:
-    """Enter starts talking, Enter again stops (a toggle stands in for press-and-hold)."""
+    """Enter toggles talking (stands in for press-and-hold)."""
 
     async def events(self) -> AsyncIterator[ButtonEvent]:
         loop = asyncio.get_running_loop()
@@ -40,7 +37,7 @@ class KeyboardButton:
 
 
 class LogIndicator:
-    """Where Lucy shows her status when she has no motors to show it with: the debug log."""
+    """Logs status at debug level, for when there are no motors."""
 
     def show(self, status: Status) -> None:
         log.debug("status: %s", status.value)

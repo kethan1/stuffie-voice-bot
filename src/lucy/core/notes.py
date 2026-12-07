@@ -1,50 +1,28 @@
-"""Lucy's notes: what she remembers of a conversation beyond its last few exchanges.
+"""Background note-taking: a model folds the oldest exchanges into short notes.
 
-Short-term memory (:mod:`lucy.core.conversation`) holds the last few exchanges word
-for word. When it is full, :class:`NoteTaker` folds its older half into the notes: a
-language model rewrites the notes to take those exchanges in, and they leave the
-prompt. A name or a favourite animal then outlasts the exchange it was said in, and
-the prompt still never grows.
-
-A child never waits for this:
-
-* The notes are written in the background, between turns. A turn uses them if they
-  are ready, and the exchanges themselves if they are not, so nothing is lost
-  either way and nothing is awaited.
-* The request is small (the instructions below, the notes, a few exchanges; not
-  Lucy's long prompt) and goes to a model with an allowance of its own, so it never
-  uses up the rate limit that children's questions need.
-* A failure costs nothing but the notes: short-term memory forgets its oldest
-  exchange as the next one arrives, as it does without notes, and the note-taker
-  rests before it tries again.
-
-The notes become part of every later prompt, so what may be in them is decided three
-times. The instructions say what is worth a note and what is never written down (a
-last name, an address, a school, anything about Lucy's rules). An exchange that a
-safety screen answered is never shown to the note-taker. And the notes it writes
-must pass an on-device screen (``NoteScreen`` in :mod:`lucy.core.safety`: everything
-a child's words and Lucy's replies must pass, and nothing that reads like a rule for
-her), or the earlier notes are kept.
+Never awaited by a turn; uses a model with its own rate limit; on failure it rests and
+short-term memory just drops its oldest exchange. Notes enter every later prompt, so
+they are guarded three times: the instructions forbid personal details and rules,
+screened exchanges are never shown, and the result must pass ``NoteScreen``.
 """
 
 import asyncio
 import logging
-import math
 import re
 import time
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
 
 from lucy.core.conversation import Conversation, Exchange, Passage
-from lucy.core.errors import LucyError, RateLimited
-from lucy.core.ports import ChatModel, Moderator
+from lucy.core.errors import Backoff, LucyError
+from lucy.core.ports import ChatModel, Screen
 from lucy.core.tasks import BackgroundTasks
 from lucy.core.types import Message, Role
 
 log = logging.getLogger(__name__)
 
 NO_NOTES = "none"
-"""How "no notes" is written, to the note-taking model and by it."""
+"""How "no notes" is written, both to and by the model."""
 
 _PARAGRAPHS = (
     """
@@ -77,13 +55,11 @@ _PARAGRAPHS = (
 
 
 def instructions(max_words: int) -> str:
-    """What the note-taking model is told, for notes of at most ``max_words`` words."""
     text = "\n\n".join(" ".join(paragraph.split()) for paragraph in _PARAGRAPHS)
     return text.replace("{max_words}", str(max_words))
 
 
 def request(notes: str, exchanges: Sequence[Exchange]) -> str:
-    """The notes so far and the exchanges to fold into them, as the model is shown them."""
     lines = [f"Notes so far:\n{notes or NO_NOTES}", "", "The next part of the conversation:"]
     for exchange in exchanges:
         lines += [f"Kid: {exchange.asked}", f"Lucy: {exchange.answered}"]
@@ -98,10 +74,9 @@ _SENTENCE_END = re.compile(r"[.!?][\"'\u201d\u2019)]*(?=\s|$)")
 
 
 def tidy(written: str, max_words: int) -> str:
-    """What the model wrote, as notes: one plain paragraph of at most ``max_words`` words.
+    """The model's output as one plain paragraph of at most ``max_words`` words ("" if none).
 
-    "" if it wrote that there is nothing to note. Notes that run over are cut at the end of
-    the last sentence that fits, so the prompt they join stays as short as it was promised.
+    Overlong notes are cut at the last sentence end that fits.
     """
     plain = _MARKUP.sub("", _BULLET.sub("", written))
     notes = _LABEL.sub("", " ".join(plain.split()))
@@ -115,21 +90,15 @@ def tidy(written: str, max_words: int) -> str:
     return notes[: ends[-1]] if ends else notes
 
 
-def _always() -> bool:
-    return True
-
-
 class NoteTaker:
-    """Keeps a conversation's notes up to date, in the background."""
-
     def __init__(
         self,
         conversation: Conversation,
         chat: ChatModel,
         *,
         max_words: int = 60,
-        available: Callable[[], bool] = _always,
-        screen: Moderator | None = None,
+        available: Callable[[], bool] = lambda: True,
+        screen: Screen | None = None,
         log_notes: bool = False,
         rest_s: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
@@ -138,29 +107,24 @@ class NoteTaker:
         self._chat = chat
         self._max_words = max_words
         self._instructions = instructions(max_words)
-        self._available = available  # False while the model is known to be unreachable
+        self._available = available  # False while the model is known unreachable
         self._screen = screen
-        # Privacy: notes repeat what a child said, so they are only logged with transcripts.
+        # Privacy: notes repeat what a child said, so log only with transcripts.
         self._log_notes = log_notes
-        self._rest_s = rest_s
         self._clock = clock
-        self._resting_until = -math.inf
+        self._backoff = Backoff(rest_s, clock)
         self._tasks = BackgroundTasks()
         self._writing: asyncio.Task[None] | None = None
 
     @property
     def writing(self) -> bool:
-        """True while notes are being written."""
         return self._writing is not None and not self._writing.done()
 
     def catch_up(self) -> None:
-        """Start folding what is due into the notes, unless that is already under way.
-
-        Called after every exchange. Returns at once: the notes are written in the background.
-        """
+        """Start folding what is due into the notes in the background, if not already."""
         if self.writing or self._conversation.due() is None:
             return
-        if self._clock() < self._resting_until or not self._available():
+        if self._backoff.resting or not self._available():
             return
         self._writing = self._tasks.spawn(self._keep_up(), "notes")
 
@@ -173,10 +137,16 @@ class NoteTaker:
             try:
                 notes = await self._rewrite(passage)
             except LucyError as error:
-                self._rest(error)
+                rest_s = self._backoff.failed(error)
+                log.warning(
+                    "could not write Lucy's notes (%s: %s); trying again in %.0fs",
+                    type(error).__name__,
+                    error,
+                    rest_s,
+                )
                 return
             if not self._conversation.fold(passage, notes):
-                return  # forgotten while the notes were written: they are dropped with it
+                return  # conversation forgotten meanwhile: drop the notes
             log.info(
                 "folded %d exchange(s) into the notes (%d words) in %.2fs",
                 len(passage.exchanges),
@@ -187,7 +157,7 @@ class NoteTaker:
                 log.info("Lucy's notes: %r", notes)
 
     async def _rewrite(self, passage: Passage) -> str:
-        """The notes, taking in ``passage``. The notes so far, if it adds nothing fit to keep."""
+        """Notes covering ``passage``; the old notes if nothing new passes."""
         said = [exchange for exchange in passage.exchanges if not exchange.screened]
         if not said:
             return passage.notes
@@ -198,17 +168,15 @@ class NoteTaker:
         async with aclosing(self._chat.stream(messages)) as deltas:
             written = "".join([delta async for delta in deltas])
         notes = tidy(written, self._max_words)
-        # Notes are only ever rewritten, never wiped: "none" over notes that say something
-        # is far more likely a slip of the model's than a conversation with nothing in it.
-        if not notes or not await self._fit_to_keep(notes):
+        # Never wipe notes: "none" over real notes is far more likely a model slip.
+        if not notes or not self._fit_to_keep(notes):
             return passage.notes
         return notes
 
-    async def _fit_to_keep(self, notes: str) -> bool:
-        """Whether the safety screen lets ``notes`` into Lucy's prompt."""
+    def _fit_to_keep(self, notes: str) -> bool:
         if self._screen is None:
             return True
-        assessment = await self._screen.assess(notes)
+        assessment = self._screen.screen(notes)
         if not assessment.allowed:
             log.info(
                 "notes screened: %s (%s); keeping the earlier notes",
@@ -216,15 +184,3 @@ class NoteTaker:
                 ", ".join(assessment.reasons),
             )
         return assessment.allowed
-
-    def _rest(self, error: LucyError) -> None:
-        rest_s = self._rest_s
-        if isinstance(error, RateLimited) and error.retry_after_s:
-            rest_s = max(rest_s, error.retry_after_s)
-        self._resting_until = self._clock() + rest_s
-        log.warning(
-            "could not write Lucy's notes (%s: %s); trying again in %.0fs",
-            type(error).__name__,
-            error,
-            rest_s,
-        )

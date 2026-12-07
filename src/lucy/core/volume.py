@@ -1,13 +1,7 @@
-"""How loud Lucy is, which a child can change just by asking ("louder!", "too loud!").
+"""Spoken volume requests ("louder!", "too loud!"), recognised on the Pi.
 
-A request is recognised on the Pi, like the safety screens (:mod:`lucy.core.safety`), so
-Lucy answers at once, already at her new loudness, and the request never reaches the
-model. Only requests aimed at Lucy count. A question about loudness ("which is louder, a
-lion or a whale?") is not a request, and goes to the model as usual.
-
-The change is a master volume on the speaker, so everything she plays follows it: her
-voice, her honks, and her chimes. It lasts until she is turned off. When she wakes up she
-is as loud as her settings say, so a grown-up's choice always comes back.
+Only requests aimed at Lucy count; "which is louder, a lion or a whale?" goes to the
+model. The change is a master volume that lasts until restart, when settings apply again.
 """
 
 import math
@@ -17,6 +11,8 @@ from enum import StrEnum
 
 from lucy.core.phrases import Phrase
 from lucy.core.ports import Speaker
+from lucy.core.textnorm import FILLER, QUESTION, short_request
+from lucy.core.types import ranged
 
 
 class VolumeRequest(StrEnum):
@@ -29,34 +25,24 @@ class VolumeRequest(StrEnum):
 @dataclass(frozen=True, slots=True)
 class VolumeSettings:
     step_db: float = 3.0
-    """How much louder or quieter each request makes her."""
-    max_db: float = 9.0
-    """The loudest a child can make her, above her usual loudness."""
-    min_db: float = -15.0
-    """The quietest a child can make her, below her usual loudness."""
+    """dB change per request."""
+    max_db: float = ranged(9.0, 0, 12)
+    """Loudest a child can go, in dB above the usual loudness."""
+    min_db: float = ranged(-15.0, -40, 0)
+    """Quietest a child can go, in dB relative to the usual loudness."""
     speaker_mixer: bool = True
-    """Change the sound card's ALSA playback volume. If the card has no mixer, volume
-    commands cannot make it louder or quieter."""
+    """Use the card's ALSA playback volume; without a mixer, volume requests do nothing."""
     speaker_db: float = -9.0
-    """The speaker's own volume at her usual loudness, in dB as ``alsamixer`` shows it. Lucy
-    sets it each time she opens her speaker, so a speaker swapped or plugged back in gets it."""
+    """ALSA mixer dB (as ``alsamixer`` shows) at usual loudness; reapplied on each open."""
     speaker_max_db: float = -3.0
-    """The loudest the speaker's own volume goes. A small USB speaker driven harder can draw
-    more power than its USB port gives, and drop off the bus (Lucy's did, at 0 dB)."""
+    """ALSA mixer dB cap: louder, a small USB speaker can overdraw and drop off the bus."""
 
 
-_CURLY = "\N{RIGHT SINGLE QUOTATION MARK}"  # speech-to-text writes "can\u2019t" for "can't"
-_MAX_WORDS = 14  # a request is short; a long sentence that mentions loudness is a question
-_NOT_A_REQUEST = re.compile(
-    r"^(?:(?:hey|hi|ok|okay|so|um+|uh+|lucy|goose)\s+)*"
-    r"(?:what|why|how|which|who|whose|when|where|is|are|was|were|does|do|did|has|have|"
-    r"would you rather)\b"
-)
+_MAX_WORDS = 14
+_NOT_A_REQUEST = re.compile(rf"{FILLER}(?:{QUESTION}|has|have|would you rather)\b")
 _UP_TO_SOMETHING = r"(?:it|that|yourself|you|your (?:voice|volume|sound)|the (?:volume|sound))"
 _A_BIT = r"(?:(?:a|little|bit|lot|tiny|way|much|even|more|teeny|wee) )*"
-# "Talk louder" must be said to Lucy: first ("could you please talk louder"), after "you"
-# ("you need to be louder"), or after "to" ("I want you to talk louder"). Not "can a whale
-# be louder than a jet?".
+# "Talk louder" must be addressed to Lucy: not "can a whale be louder than a jet?".
 _TO_LUCY = (
     r"(?:^(?:(?:hey|hi|ok|okay|lucy|goose|please|just|now|so|and|um+|uh+|"
     r"(?:can|could|would|will) you) )*|"
@@ -93,34 +79,30 @@ _QUIETER = re.compile(
     r"not so loud|"
     rf"{_YOU_ARE} {_VERY} loud)\b"
 )
-# The whole request in a word or two: "Louder!", "a bit quieter please", "too loud".
+# The whole request in a word or two: "Louder!", "a bit quieter please".
 _JUST_LOUDER = re.compile(rf"^{_A_BIT}(?:louder|too quiet|volume up)(?: louder)*$")
 _JUST_QUIETER = re.compile(rf"^{_A_BIT}(?:quieter|softer|too loud|volume down)(?: quieter)*$")
 _POLITE = re.compile(r"^(?:(?:hey|ok|okay|lucy|goose|please)\s+)+|(?:\s+(?:please|lucy|goose))+$")
 
 
 def volume_request(text: str) -> VolumeRequest | None:
-    """The loudness change ``text`` asks Lucy for, if it is such a request."""
-    words = re.sub(r"[^a-z0-9' ]+", " ", text.lower().replace(_CURLY, "'")).split()
-    said = " ".join(words)
-    if not said or len(words) > _MAX_WORDS or _NOT_A_REQUEST.match(said):
+    said = short_request(text, _MAX_WORDS)
+    if not said or _NOT_A_REQUEST.match(said):
         return None
-    for pattern, request in (
-        (_LOUDEST, VolumeRequest.LOUDEST),
-        (_QUIETEST, VolumeRequest.QUIETEST),
-    ):
-        if pattern.search(said):
-            return request
+    if _LOUDEST.search(said):
+        return VolumeRequest.LOUDEST
+    if _QUIETEST.search(said):
+        return VolumeRequest.QUIETEST
     core = _POLITE.sub("", said).strip()
     louder = bool(_LOUDER.search(said) or _JUST_LOUDER.match(core))
     quieter = bool(_QUIETER.search(said) or _JUST_QUIETER.match(core))
     if louder == quieter:
-        return None  # neither, or both ("not louder, quieter"): let the model sort it out
+        return None  # neither, or both ("not louder, quieter"): leave it to the model
     return VolumeRequest.LOUDER if louder else VolumeRequest.QUIETER
 
 
 class Volume:
-    """Lucy's master volume in decibels: 0 is the loudness her settings give her."""
+    """Master volume in dB; 0 is the configured loudness."""
 
     def __init__(self, speaker: Speaker, settings: VolumeSettings) -> None:
         self._speaker = speaker
@@ -132,7 +114,7 @@ class Volume:
         return self._db
 
     def change(self, request: VolumeRequest) -> Phrase:
-        """Make Lucy louder or quieter, and pick what she says about it."""
+        """Apply ``request`` and return the line to say about it."""
         settings = self._settings
         louder = request in (VolumeRequest.LOUDER, VolumeRequest.LOUDEST)
         target = {

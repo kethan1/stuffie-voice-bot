@@ -1,11 +1,8 @@
-"""Per-turn latency measurement.
-
-Every turn logs one line such as::
+"""Per-turn latency, logged as e.g.::
 
     stt=0.38s first_token=0.71s first_synth=1.02s first_audio=1.04s total=6.90s
 
-with every value measured from the moment the button was released. That line
-is the primary tool for tuning latency on real hardware.
+measured from button release.
 """
 
 import time
@@ -21,7 +18,7 @@ class TurnTimer:
         self._marks: dict[str, float] = {}
 
     def mark(self, name: str) -> None:
-        """Record the first time ``name`` happens; later calls are ignored."""
+        """Record the first occurrence of ``name``; later calls are ignored."""
         self._marks.setdefault(name, self._clock() - self._origin)
 
     def get(self, name: str) -> float | None:

@@ -1,27 +1,11 @@
-"""A lean client for OpenAI-compatible REST APIs (GroqCloud by default).
+"""Lean client for OpenAI-compatible REST APIs (GroqCloud by default; also Speechify).
 
-Groq, OpenAI, and others speak this protocol, so swapping providers is a
-configuration change (``api.base_url`` and model names). The
-same client also carries Lucy's cloud voice (Speechify), which is plain JSON
-over HTTPS with a Bearer key too.
-
-Latency choices:
-
-* One shared HTTP/2 connection carries every request (Groq negotiates h2), so
-  speech-to-text and the chat stream never pay for a second TLS handshake.
-* :meth:`ApiClient.prewarm` is called the moment the button goes *down*. DNS,
-  TCP, and TLS (often 150-400 ms on Wi-Fi) are done while the child is still
-  talking instead of after they let go.
-* Keep-alive is long, so a conversation stays on one warm connection.
-
-Reachability: once a connection attempt fails, the client reports itself as
-unreachable (:meth:`ApiClient.reachable`) until some request gets *any* HTTP
-response again. Lucy's notes and her cloud voice therefore skip it at once instead
-of waiting on a connect timeout each time. While unreachable, every button press
-sends a probe, so recovery is noticed as soon as the network returns.
-
-Every httpx failure is translated into a :mod:`lucy.core.errors` type here,
-so the rest of the program never sees a transport exception.
+* One shared HTTP/2 connection (Groq negotiates h2): STT and chat share one TLS handshake.
+* :meth:`ApiClient.prewarm` runs on button *down*, so DNS/TCP/TLS (150-400 ms on Wi-Fi)
+  overlap the child talking. Long keep-alive keeps a conversation on one warm connection.
+* After a failed connect, :meth:`ApiClient.reachable` is False until any HTTP response, so
+  notes and the cloud voice skip it instead of waiting on timeouts; each press probes.
+* httpx errors become :mod:`lucy.core.errors` types here.
 """
 
 import asyncio
@@ -61,7 +45,7 @@ class ApiClient:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._prewarm_after_idle_s = prewarm_after_idle_s
-        self._warm_path = warm_path  # a cheap GET that any valid key may make
+        self._warm_path = warm_path  # a cheap GET any valid key may make
         self._last_used = -float("inf")
         self._reachable = True
         self._warming: asyncio.Task[None] | None = None
@@ -69,7 +53,7 @@ class ApiClient:
         if transport is None:
             transport = httpx.AsyncHTTPTransport(
                 http2=True,
-                retries=1,  # one quick retry, for connection failures only
+                retries=1,  # connection failures only
                 limits=httpx.Limits(
                     max_connections=4, max_keepalive_connections=2, keepalive_expiry=keepalive_s
                 ),
@@ -94,10 +78,7 @@ class ApiClient:
         return self._reachable
 
     def prewarm(self) -> None:
-        """Open (or refresh) the connection in the background if it may have gone cold.
-
-        While the service is unreachable this doubles as a recovery probe.
-        """
+        """Warm the connection in the background if it may be cold; doubles as a recovery probe."""
         if self._warming is not None and not self._warming.done():
             return
         idle = time.monotonic() - self._last_used
@@ -110,19 +91,13 @@ class ApiClient:
         try:
             async with self._request("GET", self._warm_path, timeout_s=5.0) as response:
                 await response.aread()
-        except Exception as error:  # a failed warm-up is harmless; the real request will report
+        except Exception as error:  # harmless; the real request will report
             log.debug("connection prewarm failed: %s", error)
         else:
             log.debug("connection warmed in %.0f ms", (time.monotonic() - started) * 1000)
 
     async def get_json(self, path: str, *, timeout_s: float = 10.0) -> JsonObject:
         async with self._request("GET", path, timeout_s=timeout_s) as response:
-            return _json_body(await response.aread())
-
-    async def post_json(
-        self, path: str, payload: Mapping[str, Any], *, timeout_s: float
-    ) -> JsonObject:
-        async with self._request("POST", path, json=payload, timeout_s=timeout_s) as response:
             return _json_body(await response.aread())
 
     async def post_form(
@@ -142,7 +117,7 @@ class ApiClient:
     async def stream_events(
         self, path: str, payload: Mapping[str, Any], *, timeout_s: float
     ) -> AsyncIterator[AsyncIterator[JsonObject]]:
-        """POST and yield each server-sent ``data:`` event as parsed JSON until ``[DONE]``."""
+        """POST and yield each SSE ``data:`` event as JSON until ``[DONE]``."""
         async with self._request("POST", path, json=payload, timeout_s=timeout_s) as response:
             yield self._events(response)
 
