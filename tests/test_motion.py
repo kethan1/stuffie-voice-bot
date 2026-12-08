@@ -140,6 +140,12 @@ class TestBeak:
         await play_at_once(puppeteer, chime([(587.0, 0.05), (880.0, 0.07)], RATE, volume=0.9))
         assert motors.moves == []
 
+    async def test_stays_shut_and_still_through_a_song(self) -> None:
+        puppeteer, motors = rig(MotionSettings(lead_s=0.0, bob_every_s=0.5))
+        song = quiet(0.5) + loud(1.0)
+        await play_at_once(puppeteer, song.cued(CueKind.MUSIC))
+        assert motors.moves == []  # no beak, and no bob at the loud start
+
     async def test_a_motor_that_runs_too_long_rests(self) -> None:
         settings = MotionSettings(lead_s=0.0, bob_every_s=0.0, max_hold_s=0.1)
         puppeteer, motors = rig(settings)

@@ -161,6 +161,19 @@ class TtsSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class MusicSettings:
+    """Songs on request, streamed from Audius (lucy.core.music, lucy.adapters.audius)."""
+
+    base_url: str = "https://api.audius.co/v1"
+    timeout_s: float = 10.0
+    """Max wait for a search, or for a song to start or keep coming."""
+    volume: float = ranged(0.5, 0, 2)
+    """1.0 plays songs as recorded, usually louder than her voice; 0.5 is about as loud."""
+    max_song_s: float = ranged(480.0, 30, 3600)
+    """Longer tracks are skipped."""
+
+
+@dataclass(frozen=True, slots=True)
 class AudioSettings:
     input_device: str = ""
     """PortAudio device name (substring) or index; empty means the ALSA default."""
@@ -260,6 +273,7 @@ class Config:
     logbook: LogbookSettings = field(default_factory=LogbookSettings)
     safety: SafetySettings = field(default_factory=SafetySettings)
     tts: TtsSettings = field(default_factory=TtsSettings)
+    music: MusicSettings = field(default_factory=MusicSettings)
     audio: AudioSettings = field(default_factory=AudioSettings)
     button: ButtonSettings = field(default_factory=ButtonSettings)
     motors: MotorSettings = field(default_factory=MotorSettings)
@@ -408,6 +422,8 @@ def _validate(config: Config) -> None:
         )
     if cloud.timeout_s <= 0:
         problems.append("tts.cloud.timeout_s must be positive")
+    if config.music.timeout_s <= 0:
+        problems.append("music.timeout_s must be positive")
     if config.audio.input_sample_rate not in (8_000, 16_000, 22_050, 24_000, 44_100, 48_000):
         problems.append("audio.input_sample_rate must be a standard rate (16000 recommended)")
     problems += _conversation_problems(config)

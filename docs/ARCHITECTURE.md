@@ -78,6 +78,7 @@ she says so, and asks a grown-up to check the Wi-Fi (§5.4).
 | **LLM fallback** | Groq `openai/gpt-oss-120b` | Free-tier limits are per model, so falling back on a 429 roughly doubles the usable daily quota. It accepts the same request parameters. (`llama-3.1-8b-instant` was retired from the free tier in Aug 2026.) |
 | **Notes** (memory) | Groq `qwen/qwen3.8-27b`, `reasoning_effort=none` | Rewrites Lucy's notes on a conversation every third turn, in the background (§5.9). A model of its own because Groq's limits are per model: note-taking never uses up the tokens-per-minute allowance of the models that answer children. With reasoning off, a rewrite takes 0.15–0.5 s. It was also the most careful of the three models tried: on the same test conversations both gpt-oss models wrote down a school's name and a "rule" a child had made up for Lucy, and Qwen left both out. |
 | **Voice** (text-to-speech) | Speechify `simba-3.2`, voice `carly`, streamed as 22.05 kHz PCM | Natural: 11th of 103 voices in Artificial Analysis's blind TTS arena (Nov 2026). Built for streaming: about 60 ms from request to first audio on Speechify's side (about 185 ms measured from a laptop). Free plan: 500,000 characters a month (roughly 3,000 replies) with no credit card, commercial use allowed, and requests are refused rather than billed when it runs out. Why `carly`: §5.5. The alternatives were looked at again in December 2026, for a voice with more character. No other service comes near that free allowance, and the ones that can design a character voice from a description are paid or closed to a toy for children: **ElevenLabs** (10,000 to 20,000 free characters a month, non-commercial) forbids products directed at under-18s unless it approves them in writing. **Gemini TTS** is free and takes style prompts, but its terms forbid apps likely to be used by under-18s. **Hume** shut its TTS down in November 2026, and **OpenAI**'s speech models shut down in January 2027. **Inworld** is the cheapest route to a designed voice ($15 to $25 per million characters, no monthly fee, about an hour free): the one to try if a few dollars a month is ever acceptable. **Cartesia** offers about 20,000 free characters a month, non-commercial. **Rime** gives $50 of use a month free, but its terms keep the free plan for evaluation by businesses. **Azure**'s 500,000 free characters need a card and exclude its HD voices; **Google Chirp 3 HD** needs a billing account. **Groq Orpheus** allows 100 requests a day. **Kokoro** (82M, the best open model for its size) runs slower than real time even on an unoptimised Pi 5, and a Pi 4 is 2–3× slower. |
+| **Songs** | Audius API, MP3 decoded by `miniaudio` | Free with no key or sign-up, full tracks (not 30-second previews), search, and a trending list, all checked live in December 2026. Its API terms allow only caching for the session, so songs stream and nothing is saved. `miniaudio` decodes and resamples in C from prebuilt aarch64 wheels: no `ffmpeg` on the Pi, no subprocess. Rejected: **SoundCloud** (registering an app needs a paid Artist Pro plan, and its terms rule out on-demand jukebox apps); **Jamendo** (free for non-commercial use with a key, but each song must link back to its page, which a toy without a screen cannot do); **Deezer** and **Spotify** (30-second previews only); scraping YouTube (against its terms). Audius's catalogue is mostly independent artists, so famous songs are often covers or remixes. |
 | **Backup voice** | Piper (`piper-tts` 1.x), voice `en_US-lessac-medium` | Runs faster than real time on a Pi 4 with no network, key, or quota. Always loaded, so it can take over mid-conversation. Lessac (trained on a professional narrator's recordings) replaced the original `amy` voice. |
 | **Moderation** | On-device distress screen + system prompt + gpt-oss safety training | Groq retired Llama Guard 4 in March 2026. Its replacement (`gpt-oss-safeguard-20b`) is a preview model at 3 requests/minute on the free tier, so it cannot screen every turn. See §8. |
 | **Audio I/O** | PortAudio via `sounddevice`, ALSA `plug` for rate conversion | Callback-driven: no polling, and gapless output. `plug` converts rates in C, so Lucy records at Whisper's native 16 kHz and plays at Piper's 22.05 kHz on any hardware. |
@@ -207,6 +208,8 @@ limit timer, and the dormant timer can never interleave half-way.
  asks_for_setup (on device, µs) ─── knocked, and "enter setup mode"? → say so, hand over (§5.8)
    ▼
  volume_request (on device, µs) ─── "louder!"? → change the volume, say so at the new level
+   ▼
+ song_request (on device, µs) ───── "play the song …"? → say what it is, then stream it (§5.11)
    ▼
  ┌─ think() ─────────────┐   ┌─ voice() ───────────────┐   ┌─ speak() ───────────────┐
  │ gpt-oss-20b SSE stream│──►│ to_speakable → Lucy's   │──►│ speaker queue, ≥ 0.3 s  │
@@ -791,6 +794,37 @@ setup mode (§5.8).
 * **Not encrypted.** Whoever has the SD card, or her setup card (§10), can
   read it.
 
+### 5.11 Songs on request (`core/music.py`, `adapters/audius.py`, `adapters/mp3.py`)
+
+"Play the song Happy Birthday", "play some rock music", or "play some music"
+is recognised on the Pi, after the safety screen, like a volume request.
+
+* **Only requests that name music count.** "Play" alone also starts games
+  ("play twenty questions"), so a request needs a word like *song* or *music*,
+  or "by" and an artist. Anything else goes to the model, whose prompt tells
+  kids how to ask.
+* **Finding it:** the words after "play" go to Audius's search, and "any song"
+  picks from what is trending. Tracks that are gated, preview-only, or longer
+  than `music.max_song_s` are skipped. So is any whose name her reply screen
+  stops: she says every name aloud first ("Honk! Here's Happy Birthday, by
+  Benny Clavis.").
+* **Playing it:** the MP3 (320 kbps from Audius) downloads on one task while
+  `miniaudio` decodes it on a worker thread, in quarter-second parts at her
+  voice's sample rate. The download starts while she is still introducing it,
+  so the song follows straight on (about 1.5 s from asking to music, on a
+  laptop). About a second is kept queued on the speaker against Wi-Fi hiccups.
+  Nothing is written to disk.
+* **Loudness:** songs are mastered about 5 dB louder than her levelled voice,
+  so `music.volume` (0.5) brings them level with it, and the volume a child
+  asks for applies to both.
+* **Moving:** the beak stays shut (songs are cued as music, like chimes), and
+  she dances once as the song starts.
+* **Stopping:** a squeeze or a tap stops the song like any reply (barge-in). A
+  song whose download breaks plays what arrived, then ends. If none arrived,
+  she says her music isn't working.
+* **Memory and logbook:** the turn is remembered as the request and her
+  introduction, so "who sang that?" works, and logged as `music`.
+
 ---
 
 ## 6. Latency engineering
@@ -989,6 +1023,7 @@ again (the pipeline and `NoteScreen` are its only callers).
 |---|---|---|
 | The recording (only while the wing is held, silence trimmed) | Groq Whisper | Not stored on the Pi. Groq: not retained by default, may be logged up to 30 days for abuse/reliability unless **Zero Data Retention** is enabled (console → Settings → Data Controls). |
 | The transcript, the last ≤ 6 exchanges, and Lucy's notes on the earlier ones (≤ 60 words; never a last name, address, school, phone number, email, or password) | Groq gpt-oss. Exchanges go once more to Groq's note-taking model (`qwen/qwen3.8-27b`) as they become notes | Same as above. Lucy's own memory of them is Pi RAM only, forgotten after 5 minutes of quiet. |
+| The words of a song request after "play" (for example "happy birthday"), or nothing for "any song" | Audius, as a search, and then the chosen song's ID to stream it | Governed by Audius's terms. No key, account, or child or device identifier is sent. |
 | The text of Lucy's own replies and fixed lines (never the recording or the child's words as such, though a reply can echo them) | Speechify, to be spoken | Governed by Speechify's terms. The requests carry no child or device identifier. Without a Speechify key, nothing goes there. |
 | Distress-screen matches (and anything else a screen answered) | Nowhere off the Pi | Answered locally. Later turns carry only a fixed note in their place, plus Lucy's fixed line. The child's words are kept in the logbook (next row) for a grown-up to read. |
 | The logbook: what was said to Lucy and what she answered, turn by turn | Nowhere: an SQLite file on the Pi's SD card (`/var/lib/lucy/logbook.db`), readable by Lucy and root only, shown on the Conversations page of setup mode | 30 days (`logbook.keep_days`), or until a grown-up deletes it on that page. Not encrypted. |
@@ -1131,3 +1166,9 @@ and `mypy --strict`.
 * **A new gesture:** add a `Gesture` (timed steps of body power) in
   `core/motion.py`, and a `CueKind` if a sound should trigger it.
 * **A new personality:** set `system_prompt_file`, or edit `lucy/persona.py`.
+* **Another music service:** implement the `MusicLibrary` port (`find`, and
+  `stream` yielding PCM parts; `adapters/mp3.py` decodes MP3) and build it in
+  `open_jukebox` (`lucy/assembly.py`).
+* **Filtering songs:** `Jukebox.find` is where to drop tracks. Audius tracks
+  carry a `parental_warning_type` and a genre (`tracks/trending` takes
+  `genre=Kids`), which `adapters/audius.py` could pass on.

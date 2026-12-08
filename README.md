@@ -32,6 +32,13 @@ a sentence or two, short and cheeky, usually starting within about a second.
 * **Louder or quieter on request:** "Louder!", "speak up", "too loud", or "use
   your indoor voice" changes her volume at once, chimes included. She goes back
   to her usual loudness when she is turned off.
+* **Songs on request:** "play the song Happy Birthday", "play some rock music", or
+  just "play some music" (a trending song), streamed from
+  [Audius](https://audius.co), which is free and needs no API key. She says
+  what it is and who made it, dances as it starts, and a squeeze of her wing
+  stops it. Audius is mostly independent artists, so famous hits are often
+  covers or remixes. Songs are not filtered yet beyond her reply screen on their
+  names. `lucy play "happy birthday"` tries one.
 * **Alive:** her beak opens and shuts in time with every syllable, and her body
   flaps whenever she honks and bobs as she starts each phrase. Two small motors
   on an L293D driver follow the sound itself, as it reaches the speaker. She
@@ -179,8 +186,9 @@ src/lucy/
   core/          pure logic: controller (state machine), pipeline (streaming turn),
                  chunker, text cleaning, safety screens, conversation and notes (her
                  memory), phrases, motion, ports
-  adapters/      Groq/OpenAI-compatible HTTP, Speechify, Piper, PortAudio, libgpiod,
-                 motors (L293D on hardware PWM), power knobs, the logbook (SQLite)
+  adapters/      Groq/OpenAI-compatible HTTP, Speechify, Piper, Audius (songs) and an
+                 MP3 decoder, PortAudio, libgpiod, motors (L293D on hardware PWM),
+                 power knobs, the logbook (SQLite)
   platform/      systemd notify/watchdog, journald-aware logging
   setup/         setup mode: her own Wi-Fi hotspot, the settings page, the conversations
                  in her logbook, NetworkManager, and how a running Lucy hands over to it

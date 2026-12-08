@@ -5,15 +5,17 @@
 * Voice: Speechify, with Piper standing in on any failure. Both are levelled, then go
   through the goose voice, honks, and moves. Speechify streams at Piper's sample rate, so
   one speaker stream plays either.
+* Music: songs from Audius, which needs no key.
 * Motors that fail to open are skipped: a toy that cannot move beats one that cannot talk.
 """
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
+from lucy.adapters.audius import AudiusLibrary
 from lucy.adapters.cloud import ChatModelSpec, FallbackChat, StreamingChat, WhisperTranscriber
 from lucy.adapters.console import KeyboardButton
 from lucy.adapters.logbook import Logbook
@@ -30,6 +32,7 @@ from lucy.core.honk import GooseCalls, HonkingVoice
 from lucy.core.levelling import LevelledVoice
 from lucy.core.motion import Puppeteer
 from lucy.core.moves import MovingVoice
+from lucy.core.music import Jukebox
 from lucy.core.ports import (
     Button,
     ChatModel,
@@ -208,6 +211,27 @@ async def open_voice(
     if voice.api is not None:
         stack.push_async_callback(voice.api.aclose)
     return voice
+
+
+# -- her music ---------------------------------------------------------------------------
+
+
+def open_jukebox(config: Config, stack: AsyncExitStack, intros: Sequence[str]) -> Jukebox:
+    """Songs from Audius, introduced with ``intros``. Closed with ``stack``."""
+    settings = config.music
+    api = ApiClient(
+        settings.base_url,
+        "",  # Audius needs no key
+        connect_timeout_s=config.api.connect_timeout_s,
+        keepalive_s=config.api.keepalive_s,
+    )
+    stack.push_async_callback(api.aclose)
+    return Jukebox(
+        AudiusLibrary(api, timeout_s=settings.timeout_s),
+        intros,
+        volume=settings.volume,
+        max_song_s=settings.max_song_s,
+    )
 
 
 # -- her ears and mouth ------------------------------------------------------------------

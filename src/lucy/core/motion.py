@@ -3,7 +3,7 @@
 The beak is spring-return: it opens with loudness per 25 ms frame and closes over a few
 frames. The body flaps on honk cues, bobs at phrase starts, tilts while thinking, and plays
 a :class:`Routine` on move cues. Nothing moves while listening (motor noise), and chimes
-keep the beak shut. Moves are timed against when audio reaches the speaker, ``lead_s``
+and songs keep the beak shut. Moves are timed against when audio reaches the speaker, ``lead_s``
 early. ``max_hold_s`` rests a stalled motor before it overheats in the plush; idle motors
 coast.
 """
@@ -122,7 +122,7 @@ mechanism, retune with ``lucy say "*bob* *flap* *dance*"``.
 
 
 def loudness(audio: Pcm) -> Levels:
-    """Unsmoothed beak opening (0 to 1) per :data:`FRAME_S` frame; chimes count as silence.
+    """Unsmoothed beak opening (0 to 1) per :data:`FRAME_S` frame; chimes and songs are silence.
 
     A short last frame is measured over its own samples, so no dip at stream seams.
     """
@@ -139,7 +139,7 @@ def loudness(audio: Pcm) -> Levels:
     dbfs = 20.0 * np.log10(np.maximum(rms, 1e-9))
     levels: Levels = np.clip((dbfs - _QUIET_DBFS) / (_LOUD_DBFS - _QUIET_DBFS), 0.0, 1.0)
     for cue in audio.cues:
-        if cue.kind is CueKind.CHIME:
+        if cue.kind in (CueKind.CHIME, CueKind.MUSIC):
             levels[round(cue.start_s / FRAME_S) : math.ceil(cue.end_s / FRAME_S - 1e-9)] = 0.0
     return levels
 

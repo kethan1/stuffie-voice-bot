@@ -11,6 +11,7 @@ from lucy.core.types import (
     Message,
     Motor,
     PowerMode,
+    Song,
     Status,
     TurnRecord,
 )
@@ -36,6 +37,16 @@ class TextToSpeech(Protocol):
 
     def stream(self, text: str) -> AsyncGenerator[Pcm, None]:
         """Render one sentence, yielding audio parts as soon as each is ready."""
+        ...
+
+
+class MusicLibrary(Protocol):
+    async def find(self, query: str, limit: int) -> list[Song]:
+        """Streamable songs matching ``query``, best first; popular ones for ""."""
+        ...
+
+    def stream(self, song: Song, sample_rate: int) -> AsyncGenerator[Pcm, None]:
+        """The song as it downloads, in short parts at ``sample_rate``."""
         ...
 
 

@@ -1,7 +1,7 @@
 VOICE := en_US-lessac-medium
 VOICE_URL := https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium
 
-.PHONY: dev check lint typecheck test integration voice lock clean run doctor say voices setup
+.PHONY: dev check lint typecheck test integration voice lock clean run doctor say play voices setup
 
 dev:
 	uv sync --extra pi
@@ -42,6 +42,9 @@ doctor: voice
 
 say: voice
 	$(LUCY) say "$(or $(TEXT),Honk! Hello from your laptop.)"
+
+play:
+	$(LUCY) play "$(SONG)"
 
 voices:
 	$(LUCY) voices

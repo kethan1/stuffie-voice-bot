@@ -66,6 +66,7 @@ sudo lucy doctor --listen          # every line should be ✔; speak when asked
 sudo lucy say "Honk! Can you hear me?"              # Lucy's natural (cloud) voice
 sudo lucy say --on-device "Honk! Can you hear me?"  # her backup voice on the Pi (same honk)
 sudo lucy voices                   # other cloud voices, with links to listen to them
+sudo lucy play "happy birthday"    # a song from Audius, at her song volume; Ctrl-C stops
 sudo systemctl stop lucy && sudo lucy run --keyboard   # Enter to talk, Enter to stop; Ctrl-C quits
 sudo systemctl start lucy
 ```
@@ -253,6 +254,7 @@ All settings are in `/etc/lucy/config.toml` (documented inline).
 | More or less of a goose voice | `tts.goose_voice`: 0 is her plain voice, 1 the most goose-like (default 0.4: honky, a little raspy, and a little higher, with every word still clear). `sudo lucy say --goose 1 "Honk! Hello!"` tries a value, and so does **Hear her** in setup mode |
 | More or fewer honks | `turn.opening_honk_chance` (0 to 1): how often she starts a reply with a honk of her own. The prompt asks for honks in most answers too |
 | Louder or softer chimes | `session.earcon_volume` (1 is a little louder than her voice) |
+| Louder or softer songs | `music.volume` (0.5 is about as loud as her voice; also on the settings page). `sudo lucy play "happy birthday"` tries it |
 | Children may not change her volume as much | A smaller range with `volume.max_db` and `volume.min_db` |
 | Louder or softer as usual | `volume.speaker_db`: the speaker's own volume (dB, as `alsamixer` shows) at her usual loudness. Lucy sets it each time she opens her speaker, so changes made in `alsamixer` do not last. "Louder" raises it up to `volume.speaker_max_db`; volume commands do not amplify audio in software. A card without a mixer cannot change volume this way |
 | Longer or shorter answers | A `system_prompt_file` with a different length rule (the built-in prompt asks for about 12 words and at most 25) |

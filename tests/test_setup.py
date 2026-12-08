@@ -538,6 +538,7 @@ LUCY_FORM = {
     "tts.volume": "0.7",
     "tts.goose_voice": "0.5",
     "tts.honk_volume": "0.6",
+    "music.volume": "0.4",
     "session.earcon_volume": "1.2",
     "session.awake_s": "60",
     "session.max_turns_per_hour": "100",
@@ -590,6 +591,7 @@ class TestPage:
             assert reply.headers["location"] == "/?done=saved"
             config = load_config(config_file)
             assert config.tts.volume == 0.7
+            assert config.music.volume == 0.4
             assert config.session.awake_s == 60
             assert "Saved." in (await rig.client.get("/?done=saved")).text
 

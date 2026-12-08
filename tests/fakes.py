@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import random
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 
 import numpy as np
@@ -9,12 +10,13 @@ import numpy as np
 from lucy.core.audio import Pcm
 from lucy.core.conversation import Conversation
 from lucy.core.metrics import TurnTimer
+from lucy.core.music import Jukebox
 from lucy.core.notes import NoteTaker
 from lucy.core.phrases import Phrase, PhraseBook
 from lucy.core.pipeline import TurnPipeline, TurnSettings
 from lucy.core.ports import ChatModel, SetupStarter, SpeechToText, TextToSpeech, TurnLog
 from lucy.core.safety import ReplyFilter, SafetyScreen
-from lucy.core.types import ButtonEvent, Message, Motor, PowerMode, Status, TurnRecord
+from lucy.core.types import ButtonEvent, Message, Motor, PowerMode, Song, Status, TurnRecord
 from lucy.core.volume import Volume, VolumeSettings
 from lucy.persona import LUCY
 
@@ -169,6 +171,66 @@ class FakeSpeaker:
         self.stop()
 
 
+HAPPY_BIRTHDAY = Song("hb1", "Happy Birthday", "Benny Clavis", 164.0)
+
+
+class FakeLibrary:
+    """Songs from memory: each plays ``parts`` clips of ``part_s``.
+
+    ``stream_error`` is raised before part ``error_after`` (0: before any).
+    """
+
+    def __init__(
+        self,
+        songs: Sequence[Song] = (HAPPY_BIRTHDAY,),
+        *,
+        parts: int = 3,
+        part_s: float = 0.01,
+        find_error: Exception | None = None,
+        stream_error: Exception | None = None,
+        error_after: int = 0,
+    ) -> None:
+        self.songs = list(songs)
+        self.parts = parts
+        self.part_s = part_s
+        self.find_error = find_error
+        self.stream_error = stream_error
+        self.error_after = error_after
+        self.queries: list[str] = []
+        self.streamed: list[Song] = []
+        self.closed = False
+
+    async def find(self, query: str, limit: int) -> list[Song]:
+        self.queries.append(query)
+        await asyncio.sleep(0)
+        if self.find_error:
+            raise self.find_error
+        return self.songs[:limit]
+
+    async def stream(self, song: Song, sample_rate: int) -> AsyncGenerator[Pcm, None]:
+        self.streamed.append(song)
+        try:
+            for index in range(self.parts):
+                await asyncio.sleep(0)
+                if self.stream_error and index == self.error_after:
+                    raise self.stream_error
+                yield Pcm(b"\x00\x10" * max(1, round(self.part_s * sample_rate)), sample_rate)
+        finally:
+            self.closed = True
+
+
+def jukebox(
+    library: FakeLibrary | None = None, *, volume: float = 1.0, max_song_s: float = 480.0
+) -> Jukebox:
+    return Jukebox(
+        library or FakeLibrary(),
+        LUCY.song_intros,
+        volume=volume,
+        max_song_s=max_song_s,
+        rng=random.Random(3),
+    )
+
+
 class FakeMic:
     def __init__(self, recording: Pcm | None = None) -> None:
         self.recording = recording or tone(1.0)
@@ -320,6 +382,7 @@ def make_pipeline(
     logbook: TurnLog | None = None,
     setup: SetupStarter | None = None,
     settings: TurnSettings | None = None,
+    music: Jukebox | None = None,
 ) -> TurnPipeline:
     """A real pipeline with Lucy's real screens and lines; fakes for the rest."""
     conversation = conversation or Conversation(4)
@@ -337,6 +400,7 @@ def make_pipeline(
         notes=NoteTaker(conversation, FakeChat(["none"])),
         logbook=logbook or FakeLogbook(),
         volume=Volume(speaker, VolumeSettings()),
+        music=music or jukebox(),
         setup=setup or FakeSetup(available=False),
         system_prompt=LUCY.system_prompt,
         settings=settings or TurnSettings(opening_honk_chance=0.0),

@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
-from lucy.core.audio import Pcm
+from lucy.core.audio import CueKind, Pcm
 from lucy.core.conversation import Conversation
 from lucy.core.errors import ContentRefused, RateLimited, ServiceError, ServiceUnreachable
 from lucy.core.metrics import TurnTimer
@@ -13,18 +13,21 @@ from lucy.core.notes import NoteTaker
 from lucy.core.phrases import Phrase, PhraseBook
 from lucy.core.pipeline import SCREENED, TurnPipeline, TurnSettings, phrase_for, screened_phrase
 from lucy.core.safety import NoteScreen, ReplyFilter, SafetyScreen
-from lucy.core.types import Concern, Outcome, Role, Status
+from lucy.core.types import Concern, Move, Outcome, Role, Song, Status
 from lucy.core.volume import Volume, VolumeSettings
 from lucy.persona import LUCY
 from tests.fakes import (
+    HAPPY_BIRTHDAY,
     FakeChat,
     FakeIndicator,
+    FakeLibrary,
     FakeLogbook,
     FakeSetup,
     FakeSpeaker,
     FakeSTT,
     FakeTTS,
     GatedChat,
+    jukebox,
     tone,
     until,
 )
@@ -44,6 +47,7 @@ class Rig:
         note_chat: FakeChat | None = None,
         logbook: FakeLogbook | None = None,
         rng: random.Random | None = None,
+        library: FakeLibrary | None = None,
     ) -> None:
         self.stt = stt or FakeSTT()
         self.chat = chat or FakeChat()
@@ -57,6 +61,7 @@ class Rig:
             self.conversation, self.note_chat, screen=NoteScreen(SafetyScreen(), ReplyFilter())
         )
         self.setup = setup or FakeSetup()
+        self.library = library or FakeLibrary()
         self.pipeline = TurnPipeline(
             stt=self.stt,
             chat=self.chat,
@@ -75,6 +80,7 @@ class Rig:
                 opening_honk_chance=opening_honk_chance,
             ),
             volume=Volume(self.speaker, volume or VolumeSettings()),
+            music=jukebox(self.library),
             setup=self.setup,
             notes=self.notes,
             logbook=self.logbook,
@@ -451,6 +457,100 @@ class TestLogbook:
         assert rig.tts.texts == ["Honk!", "The sky is blue because of sunlight.", "Neat?"]
         assert "could not write the turn in the logbook" in caplog.text
         assert "why is the sky blue" not in caplog.text  # privacy: no words in the journal
+
+
+class TestSongs:
+    async def test_lucy_introduces_the_song_then_plays_it_without_asking_the_model(self) -> None:
+        rig = Rig(stt=FakeSTT("Lucy, can you play the song Happy Birthday?"))
+        await rig.respond()
+        assert rig.chat.calls == []
+        assert rig.library.queries == ["happy birthday"]
+        (intro,) = rig.tts.texts
+        assert "Happy Birthday" in intro
+        assert "Benny Clavis" in intro
+        music = [clip for clip in rig.speaker.played if clip.cues]
+        assert len(music) == 3
+        assert all(clip.cues[0].kind is CueKind.MUSIC for clip in music)
+        assert [cue.move for cue in music[0].cues if cue.kind is CueKind.MOVE] == [Move.DANCE]
+        assert rig.speaker.played.index(music[0]) > 0  # after the intro
+        assert rig.library.closed
+
+    async def test_the_song_is_remembered_and_written_down(self) -> None:
+        rig = Rig(stt=FakeSTT("play the happy birthday song"))
+        await rig.respond()
+        (turn,) = rig.logbook.turns
+        assert turn.outcome is Outcome.MUSIC
+        assert turn.heard == "play the happy birthday song"
+        assert "Happy Birthday" in turn.said
+        (asked, answered) = rig.conversation.prompt("", "next")[1:3]
+        assert asked.content == "play the happy birthday song"
+        assert "Happy Birthday" in answered.content
+
+    async def test_any_song_asks_for_popular_ones(self) -> None:
+        rig = Rig(stt=FakeSTT("Play some music, please!"))
+        await rig.respond()
+        assert rig.library.queries == [""]
+        assert rig.logbook.turns[0].outcome is Outcome.MUSIC
+
+    async def test_no_match_says_so(self) -> None:
+        rig = Rig(stt=FakeSTT("play the song zzz"), library=FakeLibrary(songs=()))
+        await rig.respond()
+        assert rig.spoken_phrase(Phrase.NO_SONG)
+        assert rig.logbook.turns[0].outcome is Outcome.MUSIC
+
+    async def test_she_never_says_a_name_the_reply_screen_stops(self) -> None:
+        rude = Song("r1", "Shit Song", "Bob", 60.0)
+        library = FakeLibrary(songs=(rude, HAPPY_BIRTHDAY))
+        rig = Rig(stt=FakeSTT("play the song happy birthday"), library=library)
+        await rig.respond()
+        assert library.streamed == [HAPPY_BIRTHDAY]
+        assert not any("Shit" in text for text in rig.tts.texts)
+
+    async def test_too_long_songs_are_skipped(self) -> None:
+        epic = Song("e1", "Epic", "Long Band", 3_000.0)
+        rig = Rig(stt=FakeSTT("play the song epic"), library=FakeLibrary(songs=(epic,)))
+        await rig.respond()
+        assert rig.spoken_phrase(Phrase.NO_SONG)
+        assert rig.library.streamed == []
+
+    @pytest.mark.parametrize(
+        "library",
+        [
+            FakeLibrary(find_error=ServiceUnreachable("no wifi")),
+            FakeLibrary(stream_error=ServiceError("bad gateway")),
+        ],
+    )
+    async def test_music_that_does_not_work_says_so(self, library: FakeLibrary) -> None:
+        rig = Rig(stt=FakeSTT("play the song happy birthday"), library=library)
+        await rig.respond()
+        assert rig.spoken_phrase(Phrase.NO_MUSIC)
+        assert rig.logbook.turns[0].outcome is Outcome.MUSIC
+
+    async def test_a_song_cut_short_ends_quietly(self) -> None:
+        library = FakeLibrary(stream_error=ServiceError("reset"), error_after=2)
+        rig = Rig(stt=FakeSTT("play the song happy birthday"), library=library)
+        await rig.respond()
+        assert not rig.spoken_phrase(Phrase.NO_MUSIC)
+        assert len([clip for clip in rig.speaker.played if clip.cues]) == 2
+
+    async def test_squeezing_her_wing_stops_the_song(self) -> None:
+        library = FakeLibrary(parts=1_000)
+        rig = Rig(stt=FakeSTT("play the song happy birthday"), library=library)
+        task = asyncio.create_task(rig.respond())
+        await until(lambda: len(rig.speaker.played) > 3)
+        rig.speaker.stop()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert library.closed
+        assert len(rig.speaker.played) < 100
+        assert rig.logbook.turns[0].outcome is Outcome.MUSIC
+
+    async def test_games_still_go_to_the_model(self) -> None:
+        rig = Rig(stt=FakeSTT("Can we play a music game?"))
+        await rig.respond()
+        assert len(rig.chat.calls) == 1
+        assert rig.library.queries == []
 
 
 class TestVolumeRequests:

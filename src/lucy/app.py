@@ -15,6 +15,7 @@ from lucy.assembly import (
     build_button,
     build_cloud,
     build_power,
+    open_jukebox,
     open_logbook,
     open_microphone,
     open_speaker,
@@ -89,6 +90,7 @@ async def run(config: Config, *, keyboard: bool = False) -> int:
             # Closed after the controller, so the last turn is logged before Lucy stops.
             logbook=open_logbook(config, stack),
             volume=Volume(speaker, config.volume),
+            music=open_jukebox(config, stack, LUCY.song_intros),
             setup=handover,
             system_prompt=system_prompt,
             settings=config.turn,

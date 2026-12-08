@@ -29,6 +29,8 @@ class CueKind(StrEnum):
     """An earcon, not her voice: the beak stays shut."""
     MOVE = "move"
     """A pause for a deliberate move (:mod:`lucy.core.moves`)."""
+    MUSIC = "music"
+    """A song, not her voice: the beak stays shut."""
 
 
 @dataclass(frozen=True, slots=True)

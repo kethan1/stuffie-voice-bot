@@ -99,6 +99,16 @@ class Assessment:
 ALLOWED = Assessment()
 
 
+@dataclass(frozen=True, slots=True)
+class Song:
+    """A streamable track (lucy.core.music)."""
+
+    id: str
+    title: str
+    artist: str
+    duration_s: float
+
+
 class Outcome(StrEnum):
     """How a turn ended, for the logbook."""
 
@@ -109,6 +119,7 @@ class Outcome(StrEnum):
     FAILED = "failed"
     VOLUME = "volume"
     SETUP = "setup"
+    MUSIC = "music"  # asked for a song
 
 
 @dataclass(frozen=True, slots=True)

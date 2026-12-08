@@ -87,6 +87,13 @@ SECTIONS = (
                 "tts.honk_volume", "Honk loudness", float, "1 is as loud as her voice.", step=0.05
             ),
             Field(
+                "music.volume",
+                "Song loudness",
+                float,
+                "0.5 plays most songs about as loud as her voice.",
+                step=0.05,
+            ),
+            Field(
                 "session.earcon_volume",
                 "Chime loudness",
                 float,

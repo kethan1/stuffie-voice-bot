@@ -6,8 +6,8 @@
                                               think()        voice()     speak()
 
 think/voice/speak run concurrently, joined by queues; the speaker queue is bounded so a
-barge-in wastes little work. Safety screens, volume requests and knocked setup requests
-are answered on the Pi without the model. Every turn ends in :meth:`TurnPipeline._finish`,
+barge-in wastes little work. Safety screens, volume requests, song requests and knocked setup
+requests are answered on the Pi without the model. Every turn ends in :meth:`TurnPipeline._finish`,
 which records it in the conversation memory (screened turns as :data:`SCREENED` plus the
 fixed line, never the child's words) and in the grown-ups' logbook.
 """
@@ -36,6 +36,7 @@ from lucy.core.honk import OpeningHonk
 from lucy.core.knock import asks_for_setup
 from lucy.core.metrics import TurnTimer
 from lucy.core.moves import to_script, words_of
+from lucy.core.music import Jukebox, SongRequest, song_request
 from lucy.core.notes import NoteTaker
 from lucy.core.phrases import Phrase, PhraseBook
 from lucy.core.ports import (
@@ -49,13 +50,15 @@ from lucy.core.ports import (
     TurnLog,
 )
 from lucy.core.tasks import run_together
-from lucy.core.types import Concern, Message, Outcome, Status, TurnRecord, ranged
+from lucy.core.types import Concern, Message, Outcome, Song, Status, TurnRecord, ranged
 from lucy.core.volume import Volume, volume_request
 
 log = logging.getLogger(__name__)
 
 _AHEAD_S = 0.3
 """Seconds of audio kept queued behind the playing clip, so parts join without gaps."""
+_SONG_AHEAD_S = 1.0  # more for songs: they arrive over the network as they play
+_SONG_PARTS = 8  # decoded parts held while she introduces the song
 
 SCREENED = "(Lucy's safety screen stopped this part of the conversation.)"
 """Stands in for the child's words in memory when a safety screen answered."""
@@ -111,6 +114,8 @@ class _Turn:
                 return SCREENED, self.line, True
             case Outcome.VOLUME:
                 return self.transcript, self.line, False
+            case Outcome.MUSIC:
+                return self.transcript, " ".join([*self.spoken, self.line]).strip(), False
             case _:
                 return self.heard, " ".join(self.spoken), False
 
@@ -131,6 +136,7 @@ class TurnPipeline:
         notes: NoteTaker,
         logbook: TurnLog,
         volume: Volume,
+        music: Jukebox,
         setup: SetupStarter,
         system_prompt: str,
         settings: TurnSettings,
@@ -148,6 +154,7 @@ class TurnPipeline:
         self._notes = notes
         self._logbook = logbook
         self._volume = volume
+        self._music = music
         self._setup = setup
         self._system_prompt = system_prompt
         self._settings = settings
@@ -242,6 +249,11 @@ class TurnPipeline:
             await self.say(phrase, turn=turn)
             return
 
+        if (song := song_request(text)) is not None:
+            turn.outcome = Outcome.MUSIC
+            await self._play_song(song, turn)
+            return
+
         turn.heard = text
         await self._stream_reply(self._conversation.prompt(self._system_prompt, text), turn)
 
@@ -255,6 +267,73 @@ class TurnPipeline:
         self._indicator.show(Status.THINKING)
         if not await self._setup.start():
             await self.say(Phrase.NO_SETUP, turn)
+
+    async def _play_song(self, request: SongRequest, turn: _Turn) -> None:
+        """Introduce the best playable match, then play it while it downloads."""
+        if (chosen := await self._choose_song(request, turn)) is not None:
+            await self._perform_song(*chosen, turn)
+
+    async def _choose_song(self, request: SongRequest, turn: _Turn) -> tuple[Song, str] | None:
+        """A song and its intro (as a speech script), or None once she has said why not."""
+        try:
+            songs = await self._music.find(request)
+        except LucyError as error:
+            log.warning("could not look for a song: %s: %s", type(error).__name__, error)
+            await self.say(Phrase.NO_MUSIC, turn=turn)
+            return None
+        for song in songs:
+            try:
+                return song, self._speakable(self._music.intro(song))
+            except ContentRefused:
+                continue  # never say a name the reply screen stops
+        log.info("found no song to play")
+        await self.say(Phrase.NO_SONG, turn=turn)
+        return None
+
+    async def _perform_song(self, song: Song, intro: str, turn: _Turn) -> None:
+        log.info("playing song %s (%.0fs)", song.id, song.duration_s)
+        if self._settings.log_transcripts:
+            log.info("song: %r by %r", song.title, song.artist)
+        parts: asyncio.Queue[Pcm | None] = asyncio.Queue(maxsize=_SONG_PARTS)
+        failed: list[LucyError] = []
+        heard = False
+
+        async def fetch() -> None:
+            try:
+                async with aclosing(self._music.play(song, self._tts.sample_rate)) as music:
+                    async for part in music:
+                        await parts.put(part)
+            except LucyError as error:  # what came still plays; then the song ends
+                failed.append(error)
+            await parts.put(None)
+
+        async def perform() -> None:
+            nonlocal heard
+            self._indicator.show(Status.SPEAKING)
+            queue = _Lookahead(self._speaker, _SONG_AHEAD_S)
+            try:
+                async with aclosing(self._tts.stream(intro)) as voice:
+                    async for audio in voice:
+                        turn.timer.mark("first_audio")
+                        queue.push(audio)
+                        if not turn.spoken:
+                            turn.spoken.append(intro)
+                        await queue.wait()
+                queue.push(Pcm.silence(self._settings.sentence_pause_s, self._tts.sample_rate))
+                while (part := await parts.get()) is not None:
+                    turn.timer.mark("song")
+                    queue.push(part)
+                    heard = True
+                    await queue.wait()
+                await queue.finish()
+            finally:
+                queue.cancel()
+
+        await run_together(fetch(), perform())
+        if failed:
+            log.warning("the song stopped: %s: %s", type(failed[0]).__name__, failed[0])
+            if not heard:
+                await self.say(Phrase.NO_MUSIC, turn=turn)
 
     def _finish(self, turn: _Turn) -> None:
         """Record the turn in memory and the logbook. Never raises."""
@@ -353,27 +432,49 @@ class TurnPipeline:
                 raise ServiceError("the language model returned nothing speakable")
             self._indicator.show(Status.SPEAKING)
             turn.timer.mark("first_audio")
-            playing: deque[tuple[asyncio.Future[None], float]] = deque()
-            queued_s = 0.0  # audio queued behind the oldest (playing) clip
+            queue = _Lookahead(self._speaker, _AHEAD_S)
             try:
                 while item is not None:
                     words, audio = item
-                    if playing:
-                        queued_s += audio.duration
-                    playing.append((self._speaker.enqueue(audio), audio.duration))
+                    queue.push(audio)
                     if words:
                         turn.spoken.append(words)
-                    while len(playing) > 1 and queued_s >= _AHEAD_S:
-                        await playing.popleft()[0]
-                        queued_s -= playing[0][1]
+                    await queue.wait()
                     item = await clips.get()
-                while playing:
-                    await playing.popleft()[0]
+                await queue.finish()
             finally:
-                for future, _ in playing:
-                    future.cancel()
+                queue.cancel()
 
         await run_together(think(), voice(), speak())
+
+
+class _Lookahead:
+    """Clips on the speaker, keeping about ``ahead_s`` queued behind the one playing."""
+
+    def __init__(self, speaker: Speaker, ahead_s: float) -> None:
+        self._speaker = speaker
+        self._ahead_s = ahead_s
+        self._playing: deque[tuple[asyncio.Future[None], float]] = deque()
+        self._queued_s = 0.0  # behind the oldest (playing) clip
+
+    def push(self, audio: Pcm) -> None:
+        if self._playing:
+            self._queued_s += audio.duration
+        self._playing.append((self._speaker.enqueue(audio), audio.duration))
+
+    async def wait(self) -> None:
+        """Until no more than ``ahead_s`` is queued (the playing clip always counts)."""
+        while len(self._playing) > 1 and self._queued_s >= self._ahead_s:
+            await self._playing.popleft()[0]
+            self._queued_s -= self._playing[0][1]
+
+    async def finish(self) -> None:
+        while self._playing:
+            await self._playing.popleft()[0]
+
+    def cancel(self) -> None:
+        for future, _ in self._playing:
+            future.cancel()
 
 
 def phrase_for(error: BaseException) -> Phrase:

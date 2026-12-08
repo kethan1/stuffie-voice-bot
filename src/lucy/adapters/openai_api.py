@@ -1,4 +1,4 @@
-"""Lean client for OpenAI-compatible REST APIs (GroqCloud by default; also Speechify).
+"""Lean client for OpenAI-compatible REST APIs (GroqCloud by default; also Speechify, Audius).
 
 * One shared HTTP/2 connection (Groq negotiates h2): STT and chat share one TLS handshake.
 * :meth:`ApiClient.prewarm` runs on button *down*, so DNS/TCP/TLS (150-400 ms on Wi-Fi)
@@ -58,13 +58,13 @@ class ApiClient:
                     max_connections=4, max_keepalive_connections=2, keepalive_expiry=keepalive_s
                 ),
             )
+        headers = {"User-Agent": f"lucy-goose/{__version__}"}
+        if api_key:  # Audius needs none
+            headers["Authorization"] = f"Bearer {api_key}"
         self._http = httpx.AsyncClient(
             base_url=base_url.rstrip("/") + "/",
             transport=transport,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent": f"lucy-goose/{__version__}",
-            },
+            headers=headers,
             timeout=httpx.Timeout(15.0, connect=connect_timeout_s),
         )
 
@@ -127,6 +127,14 @@ class ApiClient:
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """POST JSON and yield the response body as it arrives (``timeout_s`` per read)."""
         async with self._request("POST", path, json=payload, timeout_s=timeout_s) as response:
+            yield self._bytes(response)
+
+    @asynccontextmanager
+    async def download(self, path: str, *, timeout_s: float) -> AsyncIterator[AsyncIterator[bytes]]:
+        """GET, following redirects, and yield the body as it arrives (``timeout_s`` per read)."""
+        async with self._request(
+            "GET", path, follow_redirects=True, timeout_s=timeout_s
+        ) as response:
             yield self._bytes(response)
 
     async def _bytes(self, response: httpx.Response) -> AsyncIterator[bytes]:

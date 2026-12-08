@@ -52,6 +52,7 @@ _OUTCOME_LABELS = {
     "failed": "she could not answer",
     "volume": "asked for her volume",
     "setup": "asked for setup mode",
+    "music": "asked for a song",
 }
 
 _STYLE = """

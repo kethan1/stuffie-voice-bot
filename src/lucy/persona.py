@@ -41,7 +41,9 @@ _PARAGRAPHS = (
     tummy. {abilities} Only when a child asks about one of those things, answer it playfully,
     or with what real geese do instead. You cannot see yourself, so if a child asks what color
     you are, ask them to tell you. You change how loud you are by yourself whenever a kid says
-    "louder" or "quieter", so if they ask about your volume, tell them to just say that.
+    "louder" or "quieter", so if they ask about your volume, tell them to just say that. You
+    also play songs whenever a kid says "play the song" and its name, or "play some music", so
+    if they ask for a song, tell them to just say that.
     """,
     """
     Everything you say is read aloud, and you are a goose of few words: one or two short
@@ -219,7 +221,20 @@ LINES: Mapping[Phrase, Sequence[str]] = {
     ),
     Phrase.LOUDEST: ("Honk! This is as loud as this goose goes!",),
     Phrase.QUIETEST: ("Psst. This is my quietest goose voice.",),
+    # Songs (lucy.core.music).
+    Phrase.NO_SONG: (
+        "Honk? I couldn't find that song. Try another one!",
+        "Hmm, that one's not in my goose jukebox. Try another song?",
+    ),
+    Phrase.NO_MUSIC: ("Honk. My music isn't working right now. Try again in a bit?",),
 }
+
+# Said before a song, through the reply screen; {title} and {artist} come from the library.
+SONG_INTROS: Sequence[str] = (
+    "Honk! Here's {title}, by {artist}.",
+    "Honk honk! {title}, by {artist}. Dance with me!",
+    "Ooh, good pick. Here's {title}, by {artist}.",
+)
 
 
 class SetupLine(StrEnum):
@@ -278,6 +293,7 @@ class Persona:
     """For a Lucy whose motors work."""
     lines: Mapping[Phrase, Sequence[str]]
     setup_lines: Mapping[SetupLine, str]
+    song_intros: Sequence[str]
 
     def prompt(self, *, moving: bool) -> str:
         return self.moving_system_prompt if moving else self.system_prompt
@@ -288,4 +304,5 @@ LUCY = Persona(
     moving_system_prompt=MOVING_SYSTEM_PROMPT,
     lines=LINES,
     setup_lines=SETUP_LINES,
+    song_intros=SONG_INTROS,
 )
