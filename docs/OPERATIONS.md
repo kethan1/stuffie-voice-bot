@@ -66,7 +66,8 @@ sudo lucy doctor --listen          # every line should be ✔; speak when asked
 sudo lucy say "Honk! Can you hear me?"              # Lucy's natural (cloud) voice
 sudo lucy say --on-device "Honk! Can you hear me?"  # her backup voice on the Pi (same honk)
 sudo lucy voices                   # other cloud voices, with links to listen to them
-sudo lucy play "happy birthday"    # a song from Audius, at her song volume; Ctrl-C stops
+sudo lucy play "happy birthday"   # a 30-second clip from Deezer (--by ARTIST, --kind jazz); Ctrl-C stops
+sudo lucy ask "Louder!" "Who sings Baby Shark?"   # what the language model makes of each: words, a song, her volume
 sudo systemctl stop lucy && sudo lucy run --keyboard   # Enter to talk, Enter to stop; Ctrl-C quits
 sudo systemctl start lucy
 ```
@@ -235,7 +236,9 @@ Every turn logs one line such as
 `turn complete: stt=0.41s first_token=0.68s first_synth=0.93s first_audio=0.93s total=7.12s`.
 Children's words and the model's replies are **not** in this journal unless
 `turn.log_transcripts = true`, which adds `child said: …` and `model replied: …`
-lines to each turn. They are kept in her logbook
+lines to each turn, and for a song `the model asked for: SongRequest(title='Let
+It Go', …)` and `song: 'Let It Go' by 'Idina Menzel'`: what the model made of
+the request, and what Deezer had for it. They are kept in her logbook
 instead (section 5), which only root and Lucy can read.
 In a longer conversation, every third turn or so is followed by
 `folded 3 exchange(s) into the notes (23 words) in 0.19s`: Lucy's memory of what
@@ -254,7 +257,8 @@ All settings are in `/etc/lucy/config.toml` (documented inline).
 | More or less of a goose voice | `tts.goose_voice`: 0 is her plain voice, 1 the most goose-like (default 0.4: honky, a little raspy, and a little higher, with every word still clear). `sudo lucy say --goose 1 "Honk! Hello!"` tries a value, and so does **Hear her** in setup mode |
 | More or fewer honks | `turn.opening_honk_chance` (0 to 1): how often she starts a reply with a honk of her own. The prompt asks for honks in most answers too |
 | Louder or softer chimes | `session.earcon_volume` (1 is a little louder than her voice) |
-| Louder or softer songs | `music.volume` (0.5 is about as loud as her voice; also on the settings page). `sudo lucy play "happy birthday"` tries it |
+| Louder or softer songs | `music.song_volume` (1 plays every song as loud as her voice; also on the settings page). `sudo lucy play --kind jazz` tries it |
+| A song or a volume change only when asked for, or the right song | The wording of `PLAY_SONG` in `lucy/core/music.py` and `SET_VOLUME` in `lucy/core/volume.py`: the language model decides from it what a child asked for. It copies examples more than rules, so try a change on the real model before keeping it: `sudo lucy ask "the sentence"` shows what it does, with nothing played (ARCHITECTURE.md §5.11). Each try uses about 2,300 tokens of the day's allowance |
 | Children may not change her volume as much | A smaller range with `volume.max_db` and `volume.min_db` |
 | Louder or softer as usual | `volume.speaker_db`: the speaker's own volume (dB, as `alsamixer` shows) at her usual loudness. Lucy sets it each time she opens her speaker, so changes made in `alsamixer` do not last. "Louder" raises it up to `volume.speaker_max_db`; volume commands do not amplify audio in software. A card without a mixer cannot change volume this way |
 | Longer or shorter answers | A `system_prompt_file` with a different length rule (the built-in prompt asks for about 12 words and at most 25) |
@@ -299,7 +303,7 @@ speaks in whole sentences, which sounds more natural.
 | Silent, and no chime when her wing is squeezed | Service not running | `systemctl status lucy`, `journalctl -u lucy -e` |
 | "Can a grown-up check the Wi-Fi?" | No network or DNS, or Groq is blocked (a firewall) | `ping -c3 api.groq.com`; `curl -sI https://api.groq.com`; check Wi-Fi with `nmcli`. The next press tries again |
 | "Something inside me needs a grown-up's help" | Missing or invalid API key, or an audio device error | `lucy doctor` names which one |
-| "My goose brain needs a quick rest" | Groq rate limit (both models) or the hourly turn budget | Wait a minute. Check `session.max_turns_per_hour` |
+| "My goose brain needs a quick rest" | Groq rate limit (both models) or the hourly turn budget | Wait a minute. Check `session.max_turns_per_hour`. If it goes on, the day's allowance is used up: the free plan gives each model 200,000 tokens a day (about 85 turns), refilled at about 8,300 an hour. `sudo lucy ask "hi"` prints Groq's own message, which says which limit it is and how long to wait |
 | Often "I didn't hear that" | Mic too quiet | `lucy doctor --listen`, then `alsamixer` (F4 for capture) |
 | Lucy hears herself | Mic too close to the speaker | Move them apart. Lucy only listens while the wing is held |
 | Crackles or gaps | CPU starved or weak power | `vcgencmd get_throttled` (non-zero = under-voltage); raise `audio.output_latency_s` to `0.12` |
@@ -312,7 +316,7 @@ speaks in whole sentences, which sounds more natural.
 | Conversations are gone after unplugging her | With `--read-only`, the logbook is in RAM until setup mode ends | Open setup mode and tap **Finish setup** before unplugging her (section 5) |
 | The times on the Conversations page are wrong | The Pi has no clock battery: until she has been online, her clock carries on from when she was last shut down | They are right for turns made after she connects. Set the time zone with `sudo raspi-config nonint do_change_timezone Europe/London` (yours) |
 | Lucy has forgotten everything after a pause | More than `session.forget_after_s` (five minutes) of quiet | Working as intended, so the next child starts fresh. Raise it for longer memories |
-| Lucy is much louder or quieter than usual | A child asked her to ("louder", "too loud") | Ask her ("quieter"), or `sudo systemctl restart lucy`: she always wakes up at her usual loudness |
+| Lucy is much louder or quieter than usual | A child asked her to ("louder", "too loud") | Ask her ("go back to your normal voice"), or `sudo systemctl restart lucy`: she always wakes up at her usual loudness |
 | Lucy sounds robotic | Her cloud voice is unavailable, so the on-device voice speaks: no Speechify key, the month's free characters are used up, or Speechify is blocked | `lucy doctor` ("cloud voice"); `journalctl -u lucy -g "cloud voice"`; usage at <https://platform.speechify.ai/usage> |
 | Lucy stops mid-answer and changes the subject | Speechify's content screen refused a sentence | Working as intended. The journal shows `ContentRefused` |
 | Journal: `Lucy will keep still: her motors are not working` | No PWM overlay (needs a reboot after `--motors`), a line in use, or no permission | `sudo lucy doctor` ("motors") says which; `ls /sys/class/pwm` should show `pwmchip0` |

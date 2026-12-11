@@ -3,7 +3,7 @@
 import asyncio
 import math
 import random
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -16,7 +16,17 @@ from lucy.core.phrases import Phrase, PhraseBook
 from lucy.core.pipeline import TurnPipeline, TurnSettings
 from lucy.core.ports import ChatModel, SetupStarter, SpeechToText, TextToSpeech, TurnLog
 from lucy.core.safety import ReplyFilter, SafetyScreen
-from lucy.core.types import ButtonEvent, Message, Motor, PowerMode, Song, Status, TurnRecord
+from lucy.core.types import (
+    ButtonEvent,
+    Message,
+    Motor,
+    PowerMode,
+    Song,
+    Status,
+    Tool,
+    ToolCall,
+    TurnRecord,
+)
 from lucy.core.volume import Volume, VolumeSettings
 from lucy.persona import LUCY
 
@@ -51,24 +61,36 @@ class FakeSTT:
 class FakeChat:
     def __init__(
         self,
-        deltas: Sequence[str] = ("Honk! The sky ", "is blue because ", "of sunlight. ", "Neat?"),
+        deltas: Sequence[str | ToolCall] = (
+            "Honk! The sky ",
+            "is blue because ",
+            "of sunlight. ",
+            "Neat?",
+        ),
         error: Exception | None = None,
         error_after: int | None = None,
         delay: float = 0.0,
+        in_words: Sequence[str] | None = None,
     ) -> None:
         self.deltas = list(deltas)
+        self.in_words = in_words  # its reply when offered no tools, if that differs
         self.error = error
         self.error_after = error_after
         self.delay = delay
         self.calls: list[list[Message]] = []
+        self.tools: list[Tool] = []  # offered with the last call
         self.closed = False
 
-    async def stream(self, messages: Sequence[Message]) -> AsyncGenerator[str, None]:
+    async def stream(
+        self, messages: Sequence[Message], tools: Sequence[Tool] = ()
+    ) -> AsyncGenerator[str | ToolCall, None]:
         self.calls.append(list(messages))
+        self.tools = list(tools)
         try:
             if self.error and self.error_after is None:
                 raise self.error
-            for index, delta in enumerate(self.deltas):
+            deltas = self.deltas if tools or self.in_words is None else self.in_words
+            for index, delta in enumerate(deltas):
                 if self.error and index == self.error_after:
                     raise self.error
                 await asyncio.sleep(self.delay)
@@ -80,11 +102,13 @@ class FakeChat:
 class GatedChat(FakeChat):
     """Starts each reply only once ``opened`` is set."""
 
-    def __init__(self, deltas: Sequence[str]) -> None:
+    def __init__(self, deltas: Sequence[str | ToolCall]) -> None:
         super().__init__(deltas)
         self.opened = asyncio.Event()
 
-    async def stream(self, messages: Sequence[Message]) -> AsyncGenerator[str, None]:
+    async def stream(
+        self, messages: Sequence[Message], tools: Sequence[Tool] = ()
+    ) -> AsyncGenerator[str | ToolCall, None]:
         self.calls.append(list(messages))
         try:
             await self.opened.wait()
@@ -171,64 +195,56 @@ class FakeSpeaker:
         self.stop()
 
 
-HAPPY_BIRTHDAY = Song("hb1", "Happy Birthday", "Benny Clavis", 164.0)
+HAPPY_BIRTHDAY = Song("hb1", "Happy Birthday", "Benny Clavis", "Party Songs", "https://a.test/hb1")
 
 
 class FakeLibrary:
-    """Songs from memory: each plays ``parts`` clips of ``part_s``.
+    """Songs from memory: ``answers`` by query, ``songs`` for any other.
 
-    ``stream_error`` is raised before part ``error_after`` (0: before any).
+    Every clip is ``clip_s`` of a loud tone, and takes ``load_s`` to load.
     """
 
     def __init__(
         self,
         songs: Sequence[Song] = (HAPPY_BIRTHDAY,),
         *,
-        parts: int = 3,
-        part_s: float = 0.01,
+        answers: Mapping[str, Sequence[Song]] | None = None,
+        clip_s: float = 0.05,
+        load_s: float = 0.0,
         find_error: Exception | None = None,
-        stream_error: Exception | None = None,
-        error_after: int = 0,
+        load_error: Exception | None = None,
     ) -> None:
         self.songs = list(songs)
-        self.parts = parts
-        self.part_s = part_s
+        self.answers = dict(answers or {})
+        self.clip_s = clip_s
+        self.load_s = load_s
         self.find_error = find_error
-        self.stream_error = stream_error
-        self.error_after = error_after
+        self.load_error = load_error
         self.queries: list[str] = []
-        self.streamed: list[Song] = []
-        self.closed = False
+        self.loaded: list[Song] = []
+        self.abandoned = 0  # loads cancelled before they finished
 
     async def find(self, query: str, limit: int) -> list[Song]:
         self.queries.append(query)
         await asyncio.sleep(0)
         if self.find_error:
             raise self.find_error
-        return self.songs[:limit]
+        return list(self.answers.get(query, self.songs))[:limit]
 
-    async def stream(self, song: Song, sample_rate: int) -> AsyncGenerator[Pcm, None]:
-        self.streamed.append(song)
+    async def load(self, song: Song, sample_rate: int) -> Pcm:
+        self.loaded.append(song)
         try:
-            for index in range(self.parts):
-                await asyncio.sleep(0)
-                if self.stream_error and index == self.error_after:
-                    raise self.stream_error
-                yield Pcm(b"\x00\x10" * max(1, round(self.part_s * sample_rate)), sample_rate)
-        finally:
-            self.closed = True
+            await asyncio.sleep(self.load_s)
+        except asyncio.CancelledError:
+            self.abandoned += 1
+            raise
+        if self.load_error:
+            raise self.load_error
+        return tone(self.clip_s, sample_rate, dbfs=-6.0)
 
 
-def jukebox(
-    library: FakeLibrary | None = None, *, volume: float = 1.0, max_song_s: float = 480.0
-) -> Jukebox:
-    return Jukebox(
-        library or FakeLibrary(),
-        LUCY.song_intros,
-        volume=volume,
-        max_song_s=max_song_s,
-        rng=random.Random(3),
-    )
+def jukebox(library: FakeLibrary | None = None, *, volume: float = 1.0) -> Jukebox:
+    return Jukebox(library or FakeLibrary(), LUCY.song_intros, volume=volume, rng=random.Random(3))
 
 
 class FakeMic:

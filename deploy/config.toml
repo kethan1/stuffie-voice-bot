@@ -81,11 +81,10 @@ timeout_s = 2.0                # no audio this soon: the on-device voice says th
 rest_s = 60.0                  # after a failure, use the on-device voice this long
 
 [music]
-# Songs on request ("play the song ...", "play some music"), streamed from Audius: free, no key.
-base_url = "https://api.audius.co/v1"
-timeout_s = 10.0               # max wait for a search, or for a song to start or keep coming
-volume = 0.5                   # 1.0 = as recorded (usually louder than her); 0.5 = about as loud
-max_song_s = 480.0             # longer tracks are skipped
+# Songs on request ("play the song ...", "play some music"): 30-second clips of the real
+# recordings, from Deezer: free, no key.
+timeout_s = 5.0                # max wait for a search to answer, and for a clip to download
+song_volume = 1.0              # 1.0 = every song as loud as her voice
 
 [audio]
 input_device = ""              # "" = ALSA default (configured by deploy/alsa/asound.conf)

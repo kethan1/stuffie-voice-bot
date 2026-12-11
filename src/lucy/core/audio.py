@@ -121,6 +121,18 @@ def amplify(pcm: Pcm, gain: float) -> Pcm:
     return replace(Pcm.from_float(limited, pcm.sample_rate), cues=pcm.cues)
 
 
+def fade(pcm: Pcm, in_s: float, out_s: float) -> Pcm:
+    """Ramp the start up over ``in_s`` and the end down over ``out_s``, keeping cues."""
+    samples = pcm.samples().astype(np.float32)
+    rising = min(samples.size, round(in_s * pcm.sample_rate))
+    falling = min(samples.size, round(out_s * pcm.sample_rate))
+    if rising:
+        samples[:rising] *= np.linspace(0.0, 1.0, rising, dtype=np.float32)
+    if falling:
+        samples[-falling:] *= np.linspace(1.0, 0.0, falling, dtype=np.float32)
+    return Pcm(np.round(samples).astype("<i2").tobytes(), pcm.sample_rate, pcm.cues)
+
+
 def soft_limit(samples: npt.NDArray[np.floating], knee: float = 0.5) -> npt.NDArray[np.float64]:
     """Round off peaks above ``knee`` with a tanh curve, never past 1.0.
 

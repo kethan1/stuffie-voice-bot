@@ -30,6 +30,14 @@ def _first_failure(group: BaseExceptionGroup[BaseException]) -> BaseException:
     return group.exceptions[0]
 
 
+async def end(task: asyncio.Future[Any]) -> None:
+    """Cancel ``task`` if it is still running, and wait until it is over; its result is dropped."""
+    task.cancel()
+    await asyncio.wait({task})
+    if not task.cancelled():
+        task.exception()  # retrieved, so asyncio does not warn about it
+
+
 def detach(future: asyncio.Future[Any]) -> None:
     """Silence "exception was never retrieved" for a future that is never awaited."""
     future.add_done_callback(lambda done: done.cancelled() or done.exception())

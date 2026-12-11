@@ -1,9 +1,10 @@
 """Small value types shared across the core and its adapters."""
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
-from typing import TypeVar
+from typing import Any, TypeVar
 
 RANGE = "range"
 """Field metadata key: a setting's ``(low, high)``, checked by :mod:`lucy.config`."""
@@ -26,6 +27,25 @@ class Role(StrEnum):
 class Message:
     role: Role
     content: str
+
+
+@dataclass(frozen=True, slots=True)
+class Tool:
+    """Something the chat model may ask Lucy to do, in place of words (lucy.core.music)."""
+
+    name: str
+    description: str
+    """Tells the model when to ask for it."""
+    parameters: Mapping[str, Any]
+    """JSON Schema of its arguments."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """The model asking for a :class:`Tool`; ``arguments`` are its own and unchecked."""
+
+    name: str
+    arguments: Mapping[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,12 +121,15 @@ ALLOWED = Assessment()
 
 @dataclass(frozen=True, slots=True)
 class Song:
-    """A streamable track (lucy.core.music)."""
+    """A track a music library can play (lucy.core.music)."""
 
     id: str
     title: str
+    """As the library lists it, e.g. 'Let It Go (From "Frozen")'."""
     artist: str
-    duration_s: float
+    album: str = ""
+    url: str = ""
+    """Where its audio was when found; links go stale, so a library can find it again by id."""
 
 
 class Outcome(StrEnum):

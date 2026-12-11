@@ -7,7 +7,7 @@ import pytest
 from lucy.adapters.cloud import ChatModelSpec, FallbackChat, StreamingChat, WhisperTranscriber
 from lucy.adapters.openai_api import ApiClient
 from lucy.core.errors import AuthenticationError, RateLimited, ServiceError, ServiceUnreachable
-from lucy.core.types import Message, Role
+from lucy.core.types import Message, Role, Tool, ToolCall
 from tests.fakes import FakeChat, tone
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -35,7 +35,32 @@ def delta(content: str | None = None, reasoning: str | None = None) -> dict[str,
 
 
 async def collect(chat: StreamingChat | FallbackChat) -> str:
-    return "".join([piece async for piece in chat.stream(QUESTION)])
+    return "".join([piece async for piece in chat.stream(QUESTION) if isinstance(piece, str)])
+
+
+HONK = Tool(
+    "honk", "Honk out loud.", {"type": "object", "properties": {"times": {"type": "integer"}}}
+)
+
+
+def asking(
+    index: int = 0, name: str | None = None, arguments: str | None = None
+) -> dict[str, object]:
+    """A streamed piece of a tool call."""
+    function = {key: value for key, value in (("name", name), ("arguments", arguments)) if value}
+    call = {"index": index, "function": function}
+    return {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]}
+
+
+def answering(*events: object) -> tuple[StreamingChat, dict[str, object]]:
+    """A chat model whose reply is ``events``, and the request it was sent (once asked)."""
+    payload: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload.update(json.loads(request.read()))
+        return httpx.Response(200, content=sse(*events))
+
+    return StreamingChat(client(handler), ChatModelSpec("m")), payload
 
 
 class TestWhisper:
@@ -97,6 +122,33 @@ class TestStreamingChat:
         assert payload["reasoning_effort"] == "low"
         assert payload["messages"] == [{"role": "user", "content": "why?"}]
 
+    async def test_tools_are_offered_only_when_given(self) -> None:
+        chat, payload = answering(delta("Honk!"))
+        assert [piece async for piece in chat.stream(QUESTION)] == ["Honk!"]
+        assert "tools" not in payload
+        assert [piece async for piece in chat.stream(QUESTION, (HONK,))] == ["Honk!"]
+        function = {"name": "honk", "description": "Honk out loud.", "parameters": HONK.parameters}
+        assert payload["tools"] == [{"type": "function", "function": function}]
+
+    async def test_a_tool_asked_for_in_pieces_arrives_whole_after_the_words(self) -> None:
+        chat, _ = answering(
+            asking(name="honk", arguments='{"ti'), delta("Honk! "), asking(arguments='mes": 2}')
+        )
+        pieces = [piece async for piece in chat.stream(QUESTION, (HONK,))]
+        assert pieces == ["Honk! ", ToolCall("honk", {"times": 2})]
+
+    async def test_each_tool_asked_for_is_kept_apart(self) -> None:
+        chat, _ = answering(
+            asking(0, "honk", '{"times": 1}'), asking(1, "honk"), asking(1, arguments="{}")
+        )
+        pieces = [piece async for piece in chat.stream(QUESTION, (HONK,))]
+        assert pieces == [ToolCall("honk", {"times": 1}), ToolCall("honk", {})]
+
+    @pytest.mark.parametrize("written", ['{"times": ', "[1, 2]", '"twice"'])
+    async def test_arguments_that_are_not_a_json_object_are_dropped(self, written: str) -> None:
+        chat, _ = answering(asking(name="honk", arguments=written))
+        assert [piece async for piece in chat.stream(QUESTION, (HONK,))] == [ToolCall("honk", {})]
+
     async def test_error_event_mid_stream(self) -> None:
         body = sse(delta("Honk"), {"error": {"message": "overloaded"}})
         chat = StreamingChat(
@@ -137,6 +189,13 @@ class TestFallbackChat:
         chat = FallbackChat(primary, FakeChat(deltas=["backup"]))
         with pytest.raises(ServiceError):
             await collect(chat)  # type: ignore[arg-type]
+
+    async def test_both_models_are_offered_the_tools(self) -> None:
+        primary = FakeChat(error=RateLimited("busy"))
+        fallback = FakeChat(deltas=[ToolCall("honk", {})])
+        chat = FallbackChat(primary, fallback)
+        assert [piece async for piece in chat.stream(QUESTION, (HONK,))] == [ToolCall("honk", {})]
+        assert primary.tools == fallback.tools == [HONK]
 
     @pytest.mark.parametrize("error", [ServiceUnreachable("offline"), AuthenticationError("key")])
     async def test_does_not_fall_back_when_it_cannot_help(self, error: ServiceError) -> None:

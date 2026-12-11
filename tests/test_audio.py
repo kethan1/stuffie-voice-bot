@@ -11,6 +11,7 @@ from lucy.core.audio import (
     Pcm,
     amplify,
     chime,
+    fade,
     join,
     level_dbfs,
     soft_limit,
@@ -79,6 +80,21 @@ class TestCues:
         honk = tone(0.1).cued(CueKind.HONK)
         assert amplify(honk, 0.5).cues == honk.cues
         assert amplify(honk, 2.0).cues == honk.cues
+
+
+def test_a_fade_ramps_both_ends_and_keeps_the_rest() -> None:
+    clip = Pcm(np.full(1_000, 10_000, dtype="<i2").tobytes(), 1_000).cued(CueKind.MUSIC)
+    faded = fade(clip, 0.1, 0.2)
+    samples = faded.samples()
+    assert (faded.frames, faded.cues) == (clip.frames, clip.cues)
+    assert samples[0] == 0
+    assert samples[-1] == 0
+    assert np.all(np.diff(samples[:100]) > 0)
+    assert np.all(np.diff(samples[-200:]) < 0)
+    assert np.all(samples[100:800] == 10_000)
+    short = fade(Pcm(np.full(10, 10_000, dtype="<i2").tobytes(), 1_000), 1.0, 1.0)
+    assert short.frames == 10  # fades longer than the clip
+    assert fade(Pcm(b"", 1_000), 0.1, 0.1) == Pcm(b"", 1_000)
 
 
 def test_soft_limit_is_smooth_and_bounded() -> None:

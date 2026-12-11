@@ -37,6 +37,8 @@ class Phrase(StrEnum):
     QUIETER = "quieter"
     LOUDEST = "loudest"
     QUIETEST = "quietest"
+    USUAL_VOLUME = "usual_volume"
+    SONG = "song"
     NO_SONG = "no_song"
     NO_MUSIC = "no_music"
 

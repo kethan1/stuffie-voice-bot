@@ -13,6 +13,8 @@ from lucy.core.types import (
     PowerMode,
     Song,
     Status,
+    Tool,
+    ToolCall,
     TurnRecord,
 )
 
@@ -24,7 +26,11 @@ class SpeechToText(Protocol):
 
 
 class ChatModel(Protocol):
-    def stream(self, messages: Sequence[Message]) -> AsyncGenerator[str, None]: ...
+    def stream(
+        self, messages: Sequence[Message], tools: Sequence[Tool] = ()
+    ) -> AsyncGenerator[str | ToolCall, None]:
+        """The reply as it is written, and any of ``tools`` the model asks for."""
+        ...
 
 
 class Screen(Protocol):
@@ -42,11 +48,12 @@ class TextToSpeech(Protocol):
 
 class MusicLibrary(Protocol):
     async def find(self, query: str, limit: int) -> list[Song]:
-        """Streamable songs matching ``query``, best first; popular ones for ""."""
+        """Songs for ``query`` (a title, an artist, a kind of music), best first; popular ones
+        for ""."""
         ...
 
-    def stream(self, song: Song, sample_rate: int) -> AsyncGenerator[Pcm, None]:
-        """The song as it downloads, in short parts at ``sample_rate``."""
+    async def load(self, song: Song, sample_rate: int) -> Pcm:
+        """The song's audio, whole, at ``sample_rate``."""
         ...
 
 

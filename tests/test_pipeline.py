@@ -9,12 +9,14 @@ from lucy.core.audio import CueKind, Pcm
 from lucy.core.conversation import Conversation
 from lucy.core.errors import ContentRefused, RateLimited, ServiceError, ServiceUnreachable
 from lucy.core.metrics import TurnTimer
+from lucy.core.music import PLAY_SONG
 from lucy.core.notes import NoteTaker
 from lucy.core.phrases import Phrase, PhraseBook
 from lucy.core.pipeline import SCREENED, TurnPipeline, TurnSettings, phrase_for, screened_phrase
 from lucy.core.safety import NoteScreen, ReplyFilter, SafetyScreen
-from lucy.core.types import Concern, Move, Outcome, Role, Song, Status
-from lucy.core.volume import Volume, VolumeSettings
+from lucy.core.tasks import end
+from lucy.core.types import Concern, Move, Outcome, Role, Song, Status, ToolCall
+from lucy.core.volume import SET_VOLUME, Volume, VolumeSettings
 from lucy.persona import LUCY
 from tests.fakes import (
     HAPPY_BIRTHDAY,
@@ -425,7 +427,7 @@ class TestLogbook:
         assert turn.said in LUCY.lines[Phrase.OFFLINE]
 
     async def test_volume_and_setup_requests(self) -> None:
-        rig = Rig(stt=FakeSTT("louder"), volume=VolumeSettings())
+        rig = Rig(stt=FakeSTT("louder"), chat=asks_to_be("louder"))
         await rig.respond()
         assert rig.logbook.turns[0].outcome is Outcome.VOLUME
         assert rig.logbook.turns[0].said in LUCY.lines[Phrase.LOUDER]
@@ -459,24 +461,43 @@ class TestLogbook:
         assert "why is the sky blue" not in caplog.text  # privacy: no words in the journal
 
 
+def asks_for(**arguments: object) -> FakeChat:
+    """A model that asks for a song in place of an answer."""
+    return FakeChat([ToolCall("play_song", arguments)])
+
+
 class TestSongs:
-    async def test_lucy_introduces_the_song_then_plays_it_without_asking_the_model(self) -> None:
-        rig = Rig(stt=FakeSTT("Lucy, can you play the song Happy Birthday?"))
+    @staticmethod
+    def music(rig: Rig) -> list[Pcm]:
+        return [clip for clip in rig.speaker.played if clip.cues]
+
+    async def test_the_model_is_offered_her_tools_with_every_turn(self) -> None:
+        rig = Rig()
         await rig.respond()
-        assert rig.chat.calls == []
-        assert rig.library.queries == ["happy birthday"]
+        assert rig.chat.tools == [PLAY_SONG, SET_VOLUME]
+        assert self.music(rig) == []
+        assert rig.logbook.turns[0].outcome is Outcome.ANSWERED
+
+    async def test_lucy_introduces_the_song_the_model_asked_for_then_plays_it(self) -> None:
+        rig = Rig(stt=FakeSTT("put on that birthday one!"), chat=asks_for(title="Happy Birthday"))
+        await rig.respond()
+        assert rig.chat.calls[0][-1].content == "put on that birthday one!"
+        assert rig.library.queries == ["Happy Birthday"]
+        assert rig.library.loaded == [HAPPY_BIRTHDAY]
         (intro,) = rig.tts.texts
-        assert "Happy Birthday" in intro
+        assert "a bit of Happy Birthday" in intro
         assert "Benny Clavis" in intro
-        music = [clip for clip in rig.speaker.played if clip.cues]
-        assert len(music) == 3
-        assert all(clip.cues[0].kind is CueKind.MUSIC for clip in music)
-        assert [cue.move for cue in music[0].cues if cue.kind is CueKind.MOVE] == [Move.DANCE]
-        assert rig.speaker.played.index(music[0]) > 0  # after the intro
-        assert rig.library.closed
+        (song,) = self.music(rig)
+        assert [cue.kind for cue in song.cues] == [CueKind.MUSIC, CueKind.MOVE]
+        assert song.cues[1].move is Move.DANCE
+        assert rig.speaker.played.index(song) > 0  # after the intro
+        assert rig.timer.get("first_token") is not None
+        assert rig.timer.get("song") is not None
 
     async def test_the_song_is_remembered_and_written_down(self) -> None:
-        rig = Rig(stt=FakeSTT("play the happy birthday song"))
+        rig = Rig(
+            stt=FakeSTT("play the happy birthday song"), chat=asks_for(title="Happy Birthday")
+        )
         await rig.respond()
         (turn,) = rig.logbook.turns
         assert turn.outcome is Outcome.MUSIC
@@ -486,101 +507,293 @@ class TestSongs:
         assert asked.content == "play the happy birthday song"
         assert "Happy Birthday" in answered.content
 
-    async def test_any_song_asks_for_popular_ones(self) -> None:
-        rig = Rig(stt=FakeSTT("Play some music, please!"))
+    async def test_what_the_model_understood_reaches_the_jukebox(self) -> None:
+        rig = Rig(chat=asks_for(artist="Taylor Swift", kind="Christmas"))
         await rig.respond()
-        assert rig.library.queries == [""]
-        assert rig.logbook.turns[0].outcome is Outcome.MUSIC
+        assert rig.library.queries == ["Taylor Swift Christmas"]
+        rig = Rig(chat=asks_for())
+        await rig.respond()
+        assert rig.library.queries == [""]  # nothing in particular: something popular
+
+    async def test_words_before_the_song_are_said_first(self) -> None:
+        chat = FakeChat(["Honk! Good pick. ", ToolCall("play_song", {"title": "Happy Birthday"})])
+        rig = Rig(chat=chat)
+        await rig.respond()
+        first, intro = rig.tts.texts[0], rig.tts.texts[-1]
+        assert first == "Honk!"
+        assert "a bit of Happy Birthday" in intro
+        assert len(self.music(rig)) == 1
+        said = rig.logbook.turns[0].said
+        assert said.startswith("Honk! Good pick.")
+        assert "Happy Birthday" in said
+
+    async def test_a_second_song_in_one_reply_is_ignored(self) -> None:
+        calls = [ToolCall("play_song", {"title": "One"}), ToolCall("play_song", {"title": "Two"})]
+        rig = Rig(chat=FakeChat(calls))
+        await rig.respond()
+        assert rig.library.queries == ["One"]
+        assert len(self.music(rig)) == 1
+
+    async def test_a_tool_lucy_does_not_have_is_ignored(self) -> None:
+        rig = Rig(chat=FakeChat(["Honk! ", ToolCall("open_pod_bay_doors", {})]))
+        await rig.respond()
+        assert rig.tts.texts == ["Honk!"]
+        assert rig.logbook.turns[0].outcome is Outcome.ANSWERED
 
     async def test_no_match_says_so(self) -> None:
-        rig = Rig(stt=FakeSTT("play the song zzz"), library=FakeLibrary(songs=()))
+        rig = Rig(chat=asks_for(title="Zzz"), library=FakeLibrary(songs=()))
         await rig.respond()
         assert rig.spoken_phrase(Phrase.NO_SONG)
+        assert rig.library.loaded == []
         assert rig.logbook.turns[0].outcome is Outcome.MUSIC
 
-    async def test_she_never_says_a_name_the_reply_screen_stops(self) -> None:
-        rude = Song("r1", "Shit Song", "Bob", 60.0)
-        library = FakeLibrary(songs=(rude, HAPPY_BIRTHDAY))
-        rig = Rig(stt=FakeSTT("play the song happy birthday"), library=library)
+    async def test_a_name_the_reply_screen_stops_is_not_said_but_the_song_plays(self) -> None:
+        rude = Song("r1", "Shit Song", "Bob")
+        rig = Rig(chat=asks_for(), library=FakeLibrary(songs=(rude,)))
         await rig.respond()
-        assert library.streamed == [HAPPY_BIRTHDAY]
+        assert rig.spoken_phrase(Phrase.SONG)
         assert not any("Shit" in text for text in rig.tts.texts)
+        assert rig.library.loaded == [rude]
+        assert len(self.music(rig)) == 1
+        assert rig.logbook.turns[0].said in LUCY.lines[Phrase.SONG]
 
-    async def test_too_long_songs_are_skipped(self) -> None:
-        epic = Song("e1", "Epic", "Long Band", 3_000.0)
-        rig = Rig(stt=FakeSTT("play the song epic"), library=FakeLibrary(songs=(epic,)))
+    async def test_a_name_the_cloud_voice_refuses_is_not_said_but_the_song_plays(self) -> None:
+        rig = Rig(chat=asks_for(title="Happy Birthday"), tts=RefusingTTS("Birthday"))
         await rig.respond()
-        assert rig.spoken_phrase(Phrase.NO_SONG)
-        assert rig.library.streamed == []
+        assert rig.spoken_phrase(Phrase.SONG)
+        assert len(self.music(rig)) == 1
+        (turn,) = rig.logbook.turns
+        assert (turn.outcome, turn.concern) == (Outcome.MUSIC, Concern.NONE)
 
-    @pytest.mark.parametrize(
-        "library",
-        [
-            FakeLibrary(find_error=ServiceUnreachable("no wifi")),
-            FakeLibrary(stream_error=ServiceError("bad gateway")),
-        ],
-    )
-    async def test_music_that_does_not_work_says_so(self, library: FakeLibrary) -> None:
-        rig = Rig(stt=FakeSTT("play the song happy birthday"), library=library)
+    async def test_the_clip_downloads_while_she_introduces_it(self) -> None:
+        rig = Rig(chat=asks_for(title="Happy Birthday"), library=FakeLibrary(load_s=0.05))
+        task = asyncio.create_task(rig.respond())
+        await until(lambda: bool(rig.speaker.played))  # the intro, before the clip is here
+        assert rig.library.loaded == [HAPPY_BIRTHDAY]
+        assert self.music(rig) == []
+        await task
+        assert len(self.music(rig)) == 1
+
+    async def test_music_that_cannot_be_looked_up_says_so(self) -> None:
+        library = FakeLibrary(find_error=ServiceUnreachable("no wifi"))
+        rig = Rig(chat=asks_for(title="Happy Birthday"), library=library)
         await rig.respond()
         assert rig.spoken_phrase(Phrase.NO_MUSIC)
+        assert rig.library.loaded == []
         assert rig.logbook.turns[0].outcome is Outcome.MUSIC
 
-    async def test_a_song_cut_short_ends_quietly(self) -> None:
-        library = FakeLibrary(stream_error=ServiceError("reset"), error_after=2)
-        rig = Rig(stt=FakeSTT("play the song happy birthday"), library=library)
+    async def test_a_clip_that_cannot_be_loaded_says_so_after_the_intro(self) -> None:
+        library = FakeLibrary(load_error=ServiceError("bad gateway"), load_s=0.02)
+        rig = Rig(chat=asks_for(title="Happy Birthday"), library=library)
         await rig.respond()
-        assert not rig.spoken_phrase(Phrase.NO_MUSIC)
-        assert len([clip for clip in rig.speaker.played if clip.cues]) == 2
+        intro, sorry = rig.tts.texts
+        assert "Happy Birthday" in intro
+        assert sorry in LUCY.lines[Phrase.NO_MUSIC]
+        assert len(rig.speaker.played) == 2  # both said in full
+        assert self.music(rig) == []
+        assert rig.logbook.turns[0].outcome is Outcome.MUSIC
 
     async def test_squeezing_her_wing_stops_the_song(self) -> None:
-        library = FakeLibrary(parts=1_000)
-        rig = Rig(stt=FakeSTT("play the song happy birthday"), library=library)
+        rig = Rig(chat=asks_for(title="Happy Birthday"), library=FakeLibrary(load_s=0.02))
         task = asyncio.create_task(rig.respond())
-        await until(lambda: len(rig.speaker.played) > 3)
-        rig.speaker.stop()
+        await until(lambda: bool(rig.speaker.played))  # the intro
+        rig.speaker.seconds_per_clip = 30.0
+        await until(lambda: bool(rig.speaker.queued))  # the song, playing
+        (_, playing), *_ = rig.speaker.queued
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert library.closed
-        assert len(rig.speaker.played) < 100
+        assert playing.cancelled()
+        assert self.music(rig) == []
         assert rig.logbook.turns[0].outcome is Outcome.MUSIC
 
-    async def test_games_still_go_to_the_model(self) -> None:
-        rig = Rig(stt=FakeSTT("Can we play a music game?"))
+    async def test_squeezing_her_wing_stops_the_download_too(self) -> None:
+        rig = Rig(chat=asks_for(title="Happy Birthday"), library=FakeLibrary(load_s=30.0))
+        task = asyncio.create_task(rig.respond())
+        await until(lambda: bool(rig.speaker.played))  # the intro; the clip is still coming
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert rig.library.abandoned == 1
+        assert rig.logbook.turns[0].outcome is Outcome.MUSIC
+
+    async def test_again_plays_the_last_song_once_more(self) -> None:
+        rig = Rig(chat=asks_for(title="Happy Birthday"))
+        await rig.respond()
+        rig.chat.deltas = [ToolCall("play_song", {"again": True})]
+        await rig.respond()
+        assert rig.library.queries == ["Happy Birthday"]  # not looked up again
+        assert rig.library.loaded == [HAPPY_BIRTHDAY]  # nor downloaded again
+        assert len(self.music(rig)) == 2
+        assert [turn.outcome for turn in rig.logbook.turns] == [Outcome.MUSIC] * 2
+
+    async def test_what_was_asked_for_and_played_is_logged_only_with_transcripts(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        for transcripts in (False, True):
+            rig = Rig(chat=asks_for(title="happy birthday"), log_transcripts=transcripts)
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="lucy.core.pipeline"):
+                await rig.respond()
+            asked = [message for message in caplog.messages if "happy birthday" in message]
+            played = [message for message in caplog.messages if "Benny Clavis" in message]
+            assert (len(asked), len(played)) == ((1, 1) if transcripts else (0, 0))
+            assert "playing song hb1" in caplog.messages
+
+    async def test_a_replay_with_no_song_played_is_answered_in_words(self) -> None:
+        # "Again!" after a joke: the model reaches for the song tool, with nothing to replay.
+        chat = FakeChat([ToolCall("play_song", {"again": True})], in_words=["Honk! Why not?"])
+        rig = Rig(stt=FakeSTT("again!"), chat=chat)
+        await rig.respond()
+        assert rig.tts.texts == ["Honk!", "Why not?"]
+        assert self.music(rig) == []
+        assert rig.library.queries == []
+        first, second = rig.chat.calls
+        assert first == second  # asked the same thing, this time with no tool to reach for
+        assert rig.chat.tools == []
+        (turn,) = rig.logbook.turns
+        assert (turn.outcome, turn.said) == (Outcome.ANSWERED, "Honk! Why not?")
+
+    @pytest.mark.parametrize("asked", [{"again": True, "kind": "song"}, {"again": True}])
+    async def test_a_song_from_an_earlier_conversation_is_not_replayed(
+        self, asked: dict[str, object]
+    ) -> None:
+        rig = Rig(chat=asks_for(title="Happy Birthday"))
+        await rig.respond()
+        rig.conversation.clear()
+        rig.chat.deltas, rig.chat.in_words = [ToolCall("play_song", asked)], ["Honk! Again what?"]
+        await rig.respond()
+        assert len(self.music(rig)) == 1  # only the first turn's
+        assert rig.logbook.turns[-1].outcome is Outcome.ANSWERED
+
+    async def test_words_with_a_replay_of_nothing_are_all_she_says(self) -> None:
+        chat = FakeChat(["Honk! Again what? ", ToolCall("play_song", {"again": True})])
+        rig = Rig(chat=chat)
         await rig.respond()
         assert len(rig.chat.calls) == 1
-        assert rig.library.queries == []
+        assert self.music(rig) == []
+        assert rig.logbook.turns[0].said == "Honk! Again what?"
+
+    @pytest.mark.parametrize(
+        "asked",
+        [
+            {"another": True},
+            {"again": True, "title": "Happy Birthday"},
+            {"again": True, "kind": "jazz"},
+        ],
+    )
+    async def test_only_a_bare_replay_needs_a_song_to_have_played(
+        self, asked: dict[str, object]
+    ) -> None:
+        rig = Rig(chat=asks_for(**asked))
+        await rig.respond()
+        assert len(self.music(rig)) == 1
+        assert len(rig.chat.calls) == 1
+
+    async def test_the_model_sees_the_song_it_played_in_later_turns(self) -> None:
+        rig = Rig(stt=FakeSTT("play baby shark"), chat=asks_for(title="Happy Birthday"))
+        await rig.respond()
+        rig.chat.deltas = ["Honk! Benny Clavis."]
+        rig.stt.text = "who sang that?"
+        await rig.respond()
+        asked, answered = rig.chat.calls[1][1:3]
+        assert asked.content == "play baby shark"
+        assert "Happy Birthday, by Benny Clavis" in answered.content
+
+
+def asks_to_be(change: str) -> FakeChat:
+    """A model that asks for a volume change in place of an answer."""
+    return FakeChat([ToolCall("set_volume", {"change": change})])
 
 
 class TestVolumeRequests:
-    async def test_lucy_gets_louder_and_says_so_without_asking_the_model(self) -> None:
-        rig = Rig(stt=FakeSTT("Lucy, can you talk a little louder?"), volume=VolumeSettings())
+    async def test_lucy_gets_louder_when_the_model_asks_and_says_so(self) -> None:
+        rig = Rig(stt=FakeSTT("I can't hear you over my brother."), chat=asks_to_be("louder"))
         await rig.respond()
         assert rig.speaker.volume_db == 3.0
-        assert rig.chat.calls == []
+        assert rig.chat.calls[0][-1].content == "I can't hear you over my brother."
         assert rig.spoken_phrase(Phrase.LOUDER)
         heard, said = rig.conversation.prompt("", "next")[1:3]
-        assert heard.content == "Lucy, can you talk a little louder?"
+        assert heard.content == "I can't hear you over my brother."
         assert said.content in LUCY.lines[Phrase.LOUDER]
+        (turn,) = rig.logbook.turns
+        assert (turn.outcome, turn.said) == (Outcome.VOLUME, said.content)
+        assert rig.timer.get("first_token") is not None
+
+    async def test_the_change_is_made_before_she_says_so(self) -> None:
+        rig = Rig(chat=asks_to_be("quietest"), volume=VolumeSettings(min_db=-12))
+        task = asyncio.create_task(rig.respond())
+        await until(lambda: bool(rig.speaker.played))
+        assert rig.speaker.volume_db == -12.0  # the line is heard at the new loudness
+        await task
+        assert rig.tts.texts[-1] in LUCY.lines[Phrase.QUIETEST]
 
     async def test_says_when_she_is_as_quiet_as_she_goes(self) -> None:
-        rig = Rig(stt=FakeSTT("too loud"), volume=VolumeSettings(step_db=3, min_db=-6))
+        rig = Rig(chat=asks_to_be("quieter"), volume=VolumeSettings(step_db=3, min_db=-6))
         for _ in range(3):
             await rig.respond()
         assert rig.speaker.volume_db == -6.0
         assert rig.tts.texts[-1] in LUCY.lines[Phrase.QUIETEST]
 
-    async def test_a_question_about_loudness_goes_to_the_model(self) -> None:
-        rig = Rig(stt=FakeSTT("Which is louder, a lion or a whale?"), volume=VolumeSettings())
+    @pytest.mark.parametrize(
+        ("change", "db", "phrase"),
+        [
+            ("much louder", 6.0, Phrase.LOUDER),
+            ("much quieter", -6.0, Phrase.QUIETER),
+            ("loudest", 9.0, Phrase.LOUDEST),
+            ("normal", 0.0, Phrase.USUAL_VOLUME),
+        ],
+    )
+    async def test_every_kind_of_change(self, change: str, db: float, phrase: Phrase) -> None:
+        rig = Rig(chat=asks_to_be(change))
+        await rig.respond()
+        assert rig.speaker.volume_db == db
+        assert rig.spoken_phrase(phrase)
+
+    async def test_talk_about_loud_things_is_just_answered(self) -> None:
+        rig = Rig(stt=FakeSTT("Which is louder, a lion or a whale?"))
         await rig.respond()
         assert rig.speaker.volume_db == 0.0
-        assert len(rig.chat.calls) == 1
+        assert rig.logbook.turns[0].outcome is Outcome.ANSWERED
+
+    async def test_words_before_the_change_are_said_first(self) -> None:
+        chat = FakeChat(["Honk! Sure. ", ToolCall("set_volume", {"change": "louder"})])
+        rig = Rig(chat=chat)
+        await rig.respond()
+        assert rig.tts.texts[0] == "Honk!"
+        assert rig.tts.texts[-1] in LUCY.lines[Phrase.LOUDER]
+        assert rig.speaker.volume_db == 3.0
+        assert rig.logbook.turns[0].said.startswith("Honk! Sure.")
+
+    async def test_a_change_the_model_wrote_unreadably_is_answered_in_words(self) -> None:
+        chat = FakeChat([ToolCall("set_volume", {"change": "purple"})], in_words=["Honk! Hm?"])
+        rig = Rig(chat=chat)
+        await rig.respond()
+        assert rig.speaker.volume_db == 0.0
+        assert rig.tts.texts == ["Honk!", "Hm?"]
+        assert len(rig.chat.calls) == 2
+        assert rig.chat.tools == []  # asked again with no tool to reach for
+        assert rig.logbook.turns[0].outcome is Outcome.ANSWERED
+
+    async def test_a_loud_song_is_made_louder_and_then_played(self) -> None:
+        calls = [
+            ToolCall("set_volume", {"change": "much louder"}),
+            ToolCall("play_song", {"title": "Happy Birthday"}),
+        ]
+        rig = Rig(stt=FakeSTT("play happy birthday really loud"), chat=FakeChat(calls))
+        await rig.respond()
+        assert rig.speaker.volume_db == 6.0
+        assert not rig.spoken_phrase(Phrase.LOUDER)  # the song says it
+        (intro,) = rig.tts.texts
+        assert "Happy Birthday" in intro
+        assert len([clip for clip in rig.speaker.played if clip.cues]) == 1
+        assert rig.logbook.turns[0].outcome is Outcome.MUSIC
 
     async def test_the_safety_screen_comes_first(self) -> None:
-        rig = Rig(stt=FakeSTT("talk louder, I am going to hurt myself"), volume=VolumeSettings())
+        rig = Rig(stt=FakeSTT("talk louder, I am going to hurt myself"), chat=asks_to_be("louder"))
         await rig.respond()
         assert rig.speaker.volume_db == 0.0
+        assert rig.chat.calls == []
         assert rig.spoken_phrase(Phrase.TELL_A_GROWN_UP)
 
 
@@ -719,3 +932,20 @@ class TestMoves:
         await rig.respond()
         assert rig.tts.texts[0] == "*bob*"
         assert rig.tts.texts[1] in ("Honk! Watch me go.", "Honk honk! Watch me go.")
+
+
+class TestEndingATask:
+    async def test_a_running_task_is_cancelled_and_waited_for(self) -> None:
+        task = asyncio.create_task(asyncio.sleep(30))
+        await asyncio.sleep(0)
+        await end(task)
+        assert task.cancelled()
+
+    async def test_a_finished_task_s_error_is_dropped(self) -> None:
+        async def fail() -> None:
+            raise ServiceError("bad gateway")
+
+        task = asyncio.create_task(fail())
+        await asyncio.sleep(0)
+        await end(task)  # does not raise, and asyncio has nothing to warn about
+        assert isinstance(task.exception(), ServiceError)

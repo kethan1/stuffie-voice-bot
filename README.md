@@ -29,16 +29,20 @@ a sentence or two, short and cheeky, usually starting within about a second.
   later. The notes are written between turns, so no answer waits for them, and
   her prompt never grows. Her memory stays in RAM and is forgotten after five
   quiet minutes, so the next child starts fresh.
-* **Louder or quieter on request:** "Louder!", "speak up", "too loud", or "use
-  your indoor voice" changes her volume at once, chimes included. She goes back
-  to her usual loudness when she is turned off.
-* **Songs on request:** "play the song Happy Birthday", "play some rock music", or
-  just "play some music" (a trending song), streamed from
-  [Audius](https://audius.co), which is free and needs no API key. She says
-  what it is and who made it, dances as it starts, and a squeeze of her wing
-  stops it. Audius is mostly independent artists, so famous hits are often
-  covers or remixes. Songs are not filtered yet beyond her reply screen on their
-  names. `lucy play "happy birthday"` tries one.
+* **Louder or quieter on request:** "Louder!", "I can't hear you over my
+  brother", "ow, not so loud", "shh, Mom is sleeping", or "go back to your
+  normal voice", in any words: the language model works out what is wanted,
+  and her volume changes, chimes and songs included. She goes back to her
+  usual loudness when she is turned off. `lucy ask "louder!"` shows what the
+  model makes of any sentence, without a microphone.
+* **Songs on request:** "play Baby Shark", "put on some jazz", "I want that
+  Frozen song where she builds the ice castle", or just "music, please!". The
+  language model works out which song is meant, and she plays a 30-second clip
+  of the real recording, from [Deezer](https://www.deezer.com)'s free
+  catalogue, which needs no API key. She says what it is and who made it,
+  dances as it starts, and a squeeze of her wing stops it. "Again!" and
+  "another one!" work too. Songs are not filtered yet: explicit tracks play
+  too. `lucy play "happy birthday"` tries one.
 * **Alive:** her beak opens and shuts in time with every syllable, and her body
   flaps whenever she honks and bobs as she starts each phrase. Two small motors
   on an L293D driver follow the sound itself, as it reaches the speaker. She
@@ -186,7 +190,7 @@ src/lucy/
   core/          pure logic: controller (state machine), pipeline (streaming turn),
                  chunker, text cleaning, safety screens, conversation and notes (her
                  memory), phrases, motion, ports
-  adapters/      Groq/OpenAI-compatible HTTP, Speechify, Piper, Audius (songs) and an
+  adapters/      Groq/OpenAI-compatible HTTP, Speechify, Piper, Deezer (songs) and an
                  MP3 decoder, PortAudio, libgpiod, motors (L293D on hardware PWM),
                  power knobs, the logbook (SQLite)
   platform/      systemd notify/watchdog, journald-aware logging
@@ -197,6 +201,7 @@ src/lucy/
   app.py         `lucy run`: connects the parts to the core and to systemd
   cli.py         the `lucy` command line
   doctor.py      `lucy doctor`
+  ask.py         `lucy ask`: what the language model makes of a sentence
   config.py      strict TOML configuration
 deploy/          installer, systemd units, ALSA routing, boot tuning, setup mode's DNS
 dev.toml         laptop settings for development (`make run`)

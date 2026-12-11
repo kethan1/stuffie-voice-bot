@@ -1,79 +1,53 @@
-"""Spoken volume requests."""
+"""Volume changes the model asks for."""
 
 import pytest
 
 from lucy.core.phrases import Phrase
-from lucy.core.volume import Volume, VolumeRequest, VolumeSettings, volume_request
+from lucy.core.volume import SET_VOLUME, Volume, VolumeRequest, VolumeSettings, volume_request
 from tests.fakes import FakeSpeaker
 
 LOUDER, QUIETER = VolumeRequest.LOUDER, VolumeRequest.QUIETER
 LOUDEST, QUIETEST = VolumeRequest.LOUDEST, VolumeRequest.QUIETEST
+MUCH_LOUDER, MUCH_QUIETER = VolumeRequest.MUCH_LOUDER, VolumeRequest.MUCH_QUIETER
+NORMAL = VolumeRequest.NORMAL
 
 
-@pytest.mark.parametrize(
-    ("said", "wanted"),
-    [
-        ("Louder!", LOUDER),
-        ("louder please", LOUDER),
-        ("Lucy, louder.", LOUDER),
-        ("A little louder", LOUDER),
-        ("Can you talk louder?", LOUDER),
-        ("Could you please speak a little bit louder", LOUDER),
-        ("Speak up!", LOUDER),
-        ("I can't hear you", LOUDER),
-        ("I can\N{RIGHT SINGLE QUOTATION MARK}t hear you.", LOUDER),  # how Whisper writes it
-        ("Turn it up!", LOUDER),
-        ("Turn up the volume", LOUDER),
-        ("Increase the volume", LOUDER),
-        ("Turn your volume up", LOUDER),
-        ("Volume up", LOUDER),
-        ("Be louder", LOUDER),
-        ("Honk louder!", LOUDER),
-        ("You're too quiet", LOUDER),
-        ("I want you to talk louder", LOUDER),
-        ("Make yourself louder", LOUDER),
-        ("Quieter!", QUIETER),
-        ("Too loud!", QUIETER),
-        ("You're way too loud", QUIETER),
-        ("That's so loud", QUIETER),
-        ("Turn it down please", QUIETER),
-        ("Turn down the volume", QUIETER),
-        ("Volume down", QUIETER),
-        ("Talk softer", QUIETER),
-        ("Can you be quieter?", QUIETER),
-        ("Use your indoor voice", QUIETER),
-        ("Not so loud, Lucy", QUIETER),
-        ("A bit softer", QUIETER),
-        ("Talk as loud as you can!", LOUDEST),
-        ("Max volume", LOUDEST),
-        ("As quiet as you can", QUIETEST),
-        ("Minimum volume please", QUIETEST),
-    ],
-)
-def test_hears_a_request_to_change_her_volume(said: str, wanted: VolumeRequest) -> None:
-    assert volume_request(said) is wanted
+class TestRequests:
+    def test_the_tool_offers_the_model_every_change_and_needs_one(self) -> None:
+        assert SET_VOLUME.name == "set_volume"
+        change = SET_VOLUME.parameters["properties"]["change"]
+        assert change["enum"] == [request.value for request in VolumeRequest]
+        assert SET_VOLUME.parameters["required"] == ["change"]
 
+    @pytest.mark.parametrize("request_", list(VolumeRequest))
+    def test_every_change_offered_is_understood(self, request_: VolumeRequest) -> None:
+        assert volume_request({"change": request_.value}) is request_
 
-@pytest.mark.parametrize(
-    "said",
-    [
-        "Which is louder, a lion or a whale?",
-        "Is a lion louder than a whale?",
-        "Can a whale be louder than a jet?",
-        "My dog can get louder than a car",
-        "Why do geese honk so loud?",
-        "How loud can a goose honk?",
-        "My brother is so loud",
-        "I like your quiet voice",
-        "Tell me a story about a loud goose",
-        "louder, no, quieter",  # both: the model can ask what they meant
-        "Can you tell me a really long story about a goose who learned to talk louder than "
-        "everyone else in the pond",
-        "",
-    ],
-)
-def test_other_things_go_to_the_model(said: str) -> None:
-    assert volume_request(said) is None
+    @pytest.mark.parametrize(
+        ("written", "wanted"),
+        [
+            ("Louder", LOUDER),
+            (" much_louder ", MUCH_LOUDER),
+            ("Much-Quieter", MUCH_QUIETER),
+            ("up", LOUDER),
+            ("down", QUIETER),
+            ("softer", QUIETER),
+            ("max", LOUDEST),
+            ("minimum", QUIETEST),
+            ("whisper", QUIETEST),
+            ("reset", NORMAL),
+        ],
+    )
+    def test_a_change_the_model_wrote_its_own_way_is_understood(
+        self, written: str, wanted: VolumeRequest
+    ) -> None:
+        assert volume_request({"change": written}) is wanted
+
+    @pytest.mark.parametrize(
+        "arguments", [{}, {"change": ""}, {"change": "purple"}, {"change": 3}, {"level": "louder"}]
+    )
+    def test_anything_else_is_no_request(self, arguments: dict[str, object]) -> None:
+        assert volume_request(arguments) is None
 
 
 class TestVolume:
@@ -99,3 +73,19 @@ class TestVolume:
         assert speaker.volume_db == 6.0
         assert volume.change(QUIETEST) is Phrase.QUIETEST
         assert speaker.volume_db == -12.0
+
+    def test_much_is_two_steps(self) -> None:
+        volume, speaker = self.volume(step_db=3, max_db=9, min_db=-15)
+        assert volume.change(MUCH_LOUDER) is Phrase.LOUDER
+        assert speaker.volume_db == 6.0
+        assert volume.change(MUCH_LOUDER) is Phrase.LOUDEST  # no further than she goes
+        assert speaker.volume_db == 9.0
+        assert volume.change(MUCH_QUIETER) is Phrase.QUIETER
+        assert speaker.volume_db == 3.0
+
+    def test_normal_is_her_usual_voice_again(self) -> None:
+        volume, speaker = self.volume(step_db=3)
+        volume.change(MUCH_QUIETER)
+        assert volume.change(NORMAL) is Phrase.USUAL_VOLUME
+        assert volume.db == speaker.volume_db == 0.0
+        assert volume.change(NORMAL) is Phrase.USUAL_VOLUME  # already there: still says so

@@ -1,4 +1,4 @@
-"""Lean client for OpenAI-compatible REST APIs (GroqCloud by default; also Speechify, Audius).
+"""Lean client for OpenAI-compatible REST APIs (GroqCloud by default; also Speechify, Deezer).
 
 * One shared HTTP/2 connection (Groq negotiates h2): STT and chat share one TLS handshake.
 * :meth:`ApiClient.prewarm` runs on button *down*, so DNS/TCP/TLS (150-400 ms on Wi-Fi)
@@ -59,7 +59,7 @@ class ApiClient:
                 ),
             )
         headers = {"User-Agent": f"lucy-goose/{__version__}"}
-        if api_key:  # Audius needs none
+        if api_key:  # Deezer needs none
             headers["Authorization"] = f"Bearer {api_key}"
         self._http = httpx.AsyncClient(
             base_url=base_url.rstrip("/") + "/",
@@ -191,10 +191,10 @@ class ApiClient:
 
 def _translate(error: httpx.HTTPError) -> ServiceError:
     if isinstance(error, httpx.ConnectError | httpx.ConnectTimeout):
-        return ServiceUnreachable(f"cannot reach the AI service: {error}")
+        return ServiceUnreachable(f"cannot reach the service: {error}")
     if isinstance(error, httpx.TimeoutException):
-        return ServiceError(f"the AI service timed out: {type(error).__name__}")
-    return ServiceError(f"connection to the AI service failed: {error!r}")
+        return ServiceError(f"the service timed out: {type(error).__name__}")
+    return ServiceError(f"connection to the service failed: {error!r}")
 
 
 def _status_error(response: httpx.Response) -> ServiceError:
@@ -222,9 +222,9 @@ def _json_body(raw: bytes) -> JsonObject:
     try:
         body = json.loads(raw)
     except ValueError as error:
-        raise ServiceError(f"malformed JSON from the AI service: {raw[:120]!r}") from error
+        raise ServiceError(f"malformed JSON from the service: {raw[:120]!r}") from error
     if not isinstance(body, dict):
-        raise ServiceError("unexpected JSON shape from the AI service")
+        raise ServiceError("unexpected JSON shape from the service")
     return body
 
 

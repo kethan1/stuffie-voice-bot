@@ -78,7 +78,7 @@ she says so, and asks a grown-up to check the Wi-Fi (§5.4).
 | **LLM fallback** | Groq `openai/gpt-oss-120b` | Free-tier limits are per model, so falling back on a 429 roughly doubles the usable daily quota. It accepts the same request parameters. (`llama-3.1-8b-instant` was retired from the free tier in Aug 2026.) |
 | **Notes** (memory) | Groq `qwen/qwen3.8-27b`, `reasoning_effort=none` | Rewrites Lucy's notes on a conversation every third turn, in the background (§5.9). A model of its own because Groq's limits are per model: note-taking never uses up the tokens-per-minute allowance of the models that answer children. With reasoning off, a rewrite takes 0.15–0.5 s. It was also the most careful of the three models tried: on the same test conversations both gpt-oss models wrote down a school's name and a "rule" a child had made up for Lucy, and Qwen left both out. |
 | **Voice** (text-to-speech) | Speechify `simba-3.2`, voice `carly`, streamed as 22.05 kHz PCM | Natural: 11th of 103 voices in Artificial Analysis's blind TTS arena (Nov 2026). Built for streaming: about 60 ms from request to first audio on Speechify's side (about 185 ms measured from a laptop). Free plan: 500,000 characters a month (roughly 3,000 replies) with no credit card, commercial use allowed, and requests are refused rather than billed when it runs out. Why `carly`: §5.5. The alternatives were looked at again in December 2026, for a voice with more character. No other service comes near that free allowance, and the ones that can design a character voice from a description are paid or closed to a toy for children: **ElevenLabs** (10,000 to 20,000 free characters a month, non-commercial) forbids products directed at under-18s unless it approves them in writing. **Gemini TTS** is free and takes style prompts, but its terms forbid apps likely to be used by under-18s. **Hume** shut its TTS down in November 2026, and **OpenAI**'s speech models shut down in January 2027. **Inworld** is the cheapest route to a designed voice ($15 to $25 per million characters, no monthly fee, about an hour free): the one to try if a few dollars a month is ever acceptable. **Cartesia** offers about 20,000 free characters a month, non-commercial. **Rime** gives $50 of use a month free, but its terms keep the free plan for evaluation by businesses. **Azure**'s 500,000 free characters need a card and exclude its HD voices; **Google Chirp 3 HD** needs a billing account. **Groq Orpheus** allows 100 requests a day. **Kokoro** (82M, the best open model for its size) runs slower than real time even on an unoptimised Pi 5, and a Pi 4 is 2–3× slower. |
-| **Songs** | Audius API, MP3 decoded by `miniaudio` | Free with no key or sign-up, full tracks (not 30-second previews), search, and a trending list, all checked live in December 2026. Its API terms allow only caching for the session, so songs stream and nothing is saved. `miniaudio` decodes and resamples in C from prebuilt aarch64 wheels: no `ffmpeg` on the Pi, no subprocess. Rejected: **SoundCloud** (registering an app needs a paid Artist Pro plan, and its terms rule out on-demand jukebox apps); **Jamendo** (free for non-commercial use with a key, but each song must link back to its page, which a toy without a screen cannot do); **Deezer** and **Spotify** (30-second previews only); scraping YouTube (against its terms). Audius's catalogue is mostly independent artists, so famous songs are often covers or remixes. |
+| **Songs** | Deezer API (30-second clips), MP3 decoded by `miniaudio` | The real recording by the real artist: "Let It Go from Frozen" finds Idina Menzel's, "Baby Shark" finds Pinkfong's. Free with no key or sign-up: a search, charts overall and by kind of music, and for each track a 30-second MP3 clip (about 480 KB, here in about 0.3 s), all checked live in December 2026. No free service checked plays famous recordings in full, so the choice was a short clip of the real song over all of a cover. Nothing is saved. `miniaudio` decodes and resamples in C from prebuilt aarch64 wheels: no `ffmpeg` on the Pi, no subprocess. Rejected: **Audius**, which Lucy used first (free, full tracks, but its catalogue is independent uploads: "baby shark" found a "type beat" with 67 plays, "taylor swift" found remixes, and loudness differed by 15 dB between tracks); **SoundCloud** (registering an app needs a paid Artist Pro plan, and its terms rule out on-demand jukebox apps); **Jamendo** (free for non-commercial use with a key, but each song must link back to its page, which a toy without a screen cannot do); **Spotify** (clips too, but needs an account and a key); scraping YouTube (against its terms). |
 | **Backup voice** | Piper (`piper-tts` 1.x), voice `en_US-lessac-medium` | Runs faster than real time on a Pi 4 with no network, key, or quota. Always loaded, so it can take over mid-conversation. Lessac (trained on a professional narrator's recordings) replaced the original `amy` voice. |
 | **Moderation** | On-device distress screen + system prompt + gpt-oss safety training | Groq retired Llama Guard 4 in March 2026. Its replacement (`gpt-oss-safeguard-20b`) is a preview model at 3 requests/minute on the free tier, so it cannot screen every turn. See §8. |
 | **Audio I/O** | PortAudio via `sounddevice`, ALSA `plug` for rate conversion | Callback-driven: no polling, and gapless output. `plug` converts rates in C, so Lucy records at Whisper's native 16 kHz and plays at Piper's 22.05 kHz on any hardware. |
@@ -207,16 +207,15 @@ limit timer, and the dormant timer can never interleave half-way.
    ▼
  asks_for_setup (on device, µs) ─── knocked, and "enter setup mode"? → say so, hand over (§5.8)
    ▼
- volume_request (on device, µs) ─── "louder!"? → change the volume, say so at the new level
-   ▼
- song_request (on device, µs) ───── "play the song …"? → say what it is, then stream it (§5.11)
-   ▼
  ┌─ think() ─────────────┐   ┌─ voice() ───────────────┐   ┌─ speak() ───────────────┐
  │ gpt-oss-20b SSE stream│──►│ to_speakable → Lucy's   │──►│ speaker queue, ≥ 0.3 s  │
  │ → SentenceChunker     │   │ voice, one sentence at  │   │ ahead → gapless audio   │
  │   (whole sentences)   │   │ a time, streamed parts  │   │                         │
  └───────────────────────┘   └─────────────────────────┘   └─────────────────────────┘
          unbounded text queue          bounded (1) audio queue
+   │
+   ├─ the model asked for set_volume instead? → change the volume, say so at the new level
+   └─ the model asked for play_song instead? → say what it is, then play a clip (§5.11)
 ```
 
 The three stages run concurrently (`run_together`, a `TaskGroup` that
@@ -435,11 +434,20 @@ and the default, 0.4, was chosen that way, from 0, 0.4, 0.7, and 1.0 side by
 side (December 2026; it had been 0.7). `lucy say --voice ID --goose 0.7 "..."`
 plays any combination (§12).
 
-**Her volume** (`core/volume.py`). A child can say "louder", "speak up", "I
-can't hear you", "too loud", "use your indoor voice", and so on. After the
-safety screen, `volume_request` matches short requests aimed at Lucy, with no
-model involved. Questions ("which is louder, a lion or a whale?") and other
-subjects ("can a whale be louder than a jet?") are not requests. The change is
+**Her volume** (`core/volume.py`). A child asks in any words: "louder", "I
+can't hear you over my brother", "ow, not so loud", "shh, Mom is sleeping".
+There is no list of phrasings on the Pi. Every turn offers the chat model a
+second tool, `set_volume` (`SET_VOLUME`), with one argument, `change`: one of
+`quietest`, `much quieter`, `quieter`, `normal`, `louder`, `much louder`,
+`loudest`. The model asks for it in place of an answer, and the pipeline makes
+the change and then says so, as it does for a song (§5.11). Talk about loud
+things ("which is louder, a lion or a jet?", "my brother is so loud") is
+answered in words: the tool's description gives those as examples of what is
+not a request. `much` is two steps and `normal` is her usual loudness again.
+A change the model writes some other way ("up", "max") is still understood,
+and one that cannot be read is dropped and the model is asked again for words.
+"Play Baby Shark really loud" asks for both tools: she turns up and plays,
+and her introduction of the song is the only thing she says. The change is
 a master volume on the speaker (`Speaker.set_volume`): 3 dB a step, from −15 dB
 to +9 dB by default (`[volume]`), applied by changing the sound card's ALSA
 mixer. Lucy sets it to `volume.speaker_db` plus the requested change, up to
@@ -601,7 +609,8 @@ a grown-up configures her from a phone.
 wake-up means unplugging her first. So a grown-up can also knock and ask: tap,
 tap, hold, and "enter setup mode". The controller notices the taps (§5.1) and
 marks the turn. The pipeline matches the words on the Pi, after the safety
-screen, as it does a volume request: no model is involved. Lucy says "Setup
+screen: no model is involved, on purpose, because this is the one request
+that must not happen by accident. Lucy says "Setup
 time!" in full, writes the same request file as the wake-up gesture
 (`SetupHandover` in `setup/handover.py`), and waits for systemd to stop her.
 It takes both halves on purpose. The words alone are an ordinary question for the model, so
@@ -702,9 +711,14 @@ prompt does not grow however long a child talks to her.
   still carries those exchanges themselves, so nothing is lost and nothing is
   awaited. In those tests, time to first token was 0.2–0.5 s both before the
   first notes and with them (one turn of 26 took 0.8 s).
-* **An allowance of its own.** On Groq's free tier the limit that binds is
-  tokens per minute: 8,000 per model, when each turn sends Lucy's instructions
-  (about 1,600 tokens; an exchange adds 30 to 50). So the notes are written by
+* **An allowance of its own.** Groq's free tier allows each model 8,000
+  tokens a minute and 200,000 a day (its own "rate limit reached" message,
+  December 2026; the daily allowance refills steadily, about 8,300 tokens an
+  hour). Each turn sends Lucy's instructions (about 1,700 tokens), the two
+  tools she offers the model (about 630; §5.5, §5.11), and 30 to 50 tokens for
+  each exchange remembered: about 2,300 in all, which is about three turns a
+  minute and 85 a day from each of the two models that answer children. So
+  the notes are written by
   a third model (§3) from a small request of its own: the note-taking
   instructions, the notes, and three exchanges, about 550 tokens, every third
   turn. Note-taking brings no rate limit closer for the models that answer
@@ -794,34 +808,93 @@ setup mode (§5.8).
 * **Not encrypted.** Whoever has the SD card, or her setup card (§10), can
   read it.
 
-### 5.11 Songs on request (`core/music.py`, `adapters/audius.py`, `adapters/mp3.py`)
+### 5.11 Songs on request (`core/music.py`, `adapters/deezer.py`, `adapters/mp3.py`)
 
-"Play the song Happy Birthday", "play some rock music", or "play some music"
-is recognised on the Pi, after the safety screen, like a volume request.
+A child asks for a song however they like ("play Baby Shark", "put on some
+jazz", "I want that Frozen song where she builds the ice castle"), and the
+language model works out what they mean. She plays a 30-second clip of the
+real recording.
 
-* **Only requests that name music count.** "Play" alone also starts games
-  ("play twenty questions"), so a request needs a word like *song* or *music*,
-  or "by" and an artist. Anything else goes to the model, whose prompt tells
-  kids how to ask.
-* **Finding it:** the words after "play" go to Audius's search, and "any song"
-  picks from what is trending. Tracks that are gated, preview-only, or longer
-  than `music.max_song_s` are skipped. So is any whose name her reply screen
-  stops: she says every name aloud first ("Honk! Here's Happy Birthday, by
-  Benny Clavis.").
-* **Playing it:** the MP3 (320 kbps from Audius) downloads on one task while
-  `miniaudio` decodes it on a worker thread, in quarter-second parts at her
-  voice's sample rate. The download starts while she is still introducing it,
-  so the song follows straight on (about 1.5 s from asking to music, on a
-  laptop). About a second is kept queued on the speaker against Wi-Fi hiccups.
-  Nothing is written to disk.
-* **Loudness:** songs are mastered about 5 dB louder than her levelled voice,
-  so `music.volume` (0.5) brings them level with it, and the volume a child
-  asks for applies to both.
+* **The model decides, with a tool.** Every turn offers the model one tool,
+  `play_song` (`PLAY_SONG` in `core/music.py`), with five optional arguments:
+  a `title`, an `artist`, a `kind` of music, `again`, and `another`. When a
+  child asks to hear something, the model asks for the tool in place of an
+  answer, and the pipeline plays the song once any words it also wrote have
+  been said. There is no list of phrasings on the Pi: the model also corrects
+  what Whisper misheard, knows that "Stand by Me" is a title, and names a song
+  from a description. Its arguments are its own guesses, so they are checked
+  only for shape (`song_request`): text is trimmed, anything else is dropped.
+* **Telling requests from talk** is the tool's description, which is a prompt.
+  It says how requests sound ("play ...", "music please", "again!") without
+  naming a song, and gives real examples of talk about music that must be
+  answered in words ("who sings Baby Shark?", "I like Taylor Swift").
+  gpt-oss-20b needs both, measured live: with no real examples it played Baby
+  Shark for "who sings Baby Shark?", and with a real song among the requests
+  it asked for that song when a child said only "music please!". `lucy ask
+  "who sings Baby Shark?"` shows what the model makes of a sentence, for
+  trying a change of wording (`lucy/ask.py`).
+* **A title, or a kind.** A bare word searches badly ("birthday" finds
+  "Birthday Sex" before "Happy Birthday"), so the wording steers the model to
+  a real title wherever one song is meant. gpt-oss-20b first read "the happy
+  birthday song" and "the alphabet song" as the kinds "birthday" and
+  "alphabet". One worked example in the title's description ("'the happy
+  birthday song' is 'Happy Birthday'") and one contrast in the kind's ("'a ...
+  song'" is a kind, "'the ... song'" is a title) fixed both. The models now
+  often name a title even for a kind ("a Christmas song" is "Jingle Bells"),
+  which plays a fitting song with less variety.
+* **"Again" and "another one"** work because the song turn is in the model's
+  memory as the request and her introduction, and the tool has a flag for
+  each. `again` replays the last song from RAM without another search.
+  `another` plays a different one: more by whoever made the last song if the
+  child had asked for that one song, and more of the same kind otherwise (more
+  jazz after "some jazz"), never the song just heard. The flag exists because
+  without it the models had no way to say this: one asked for the same song,
+  the other for `again`. They still often repeat the last song's name next to
+  `another`, so that name is not taken as a new wish.
+* **"Again" after a joke is another joke.** The description says the two flags
+  are for right after a song, and that after a joke, a riddle, a fact, or a
+  story the same words mean another of those. One case is also caught on the
+  Pi, with no word lists: a call that asks only for a replay when no song has
+  played in this conversation cannot be meant, so the pipeline drops it and
+  asks the model again without the tool, for words. gpt-oss-20b did this for
+  "again!" after a plain answer in 2 of 2 live tries.
+* **Finding it** (`Jukebox.pick`): a title is searched on Deezer by itself
+  first, and she plays the first result with that title by that artist (or
+  from that film: the model sometimes gives "Frozen" as the artist). Searching
+  by title alone finds a film's own recording, where "title + film" finds
+  covers named that way. If the title alone does not find the artist, title
+  and artist are searched together. The model's artist can be wrong (it named
+  "Cast members" for a song from Encanto), so if no result has it she goes by
+  the title. With no title, an artist or a kind is searched and she plays any
+  of the best eight results, and not one of the last eight songs played. A
+  kind of music Deezer keeps a chart for (jazz, rock, kids' music and about
+  twenty more) plays from that chart, because searching for "rock" finds
+  songs with rock in the title. Nothing in particular plays one of the 25
+  most popular songs.
+* **Not filtered yet:** explicit tracks are not skipped, and a song plays
+  whatever it is called. Only her own words still pass her reply screen: if
+  it stops a song's name, she says "Here's a bit of a song" and plays it.
+* **Playing it:** the clip (MP3, about 480 KB) downloads whole while she
+  introduces it ("Honk! Here's a bit of Happy Birthday, by Benny Clavis.",
+  leaving out asides like "(feat. …)" or "[Remastered]"). `miniaudio` decodes
+  it on a worker thread at her voice's sample rate, and it goes to the speaker
+  as one clip. With an instant voice, music starts 0.4 to 0.9 s after the
+  request on a laptop; her introduction is longer than that. Links to clips
+  expire within minutes, so a clip that fails is looked up again by its track
+  ID, once. A search that stalls or fails in passing is asked once more.
+  Nothing is written to disk; the last clip stays in RAM for "again".
+* **Loudness:** songs are mastered far louder than her levelled voice (9 dB,
+  for the clip measured). Each clip is measured the way her voice is (§5.5)
+  and brought to the same level, times `music.song_volume` (1.0), so no song
+  is louder than another, and the volume a child asks for applies to both.
+  Clips are cut from the middle of a song, so they fade in (0.3 s) and out
+  (1.5 s).
 * **Moving:** the beak stays shut (songs are cued as music, like chimes), and
   she dances once as the song starts.
-* **Stopping:** a squeeze or a tap stops the song like any reply (barge-in). A
-  song whose download breaks plays what arrived, then ends. If none arrived,
-  she says her music isn't working.
+* **Stopping:** a squeeze or a tap stops the song like any reply (barge-in),
+  and a download still under way. If the search fails, she says her music
+  isn't working. If the clip cannot be loaded, she finishes introducing it and
+  then says so.
 * **Memory and logbook:** the turn is remembered as the request and her
   introduction, so "who sang that?" works, and logged as `music`.
 
@@ -1023,7 +1096,7 @@ again (the pipeline and `NoteScreen` are its only callers).
 |---|---|---|
 | The recording (only while the wing is held, silence trimmed) | Groq Whisper | Not stored on the Pi. Groq: not retained by default, may be logged up to 30 days for abuse/reliability unless **Zero Data Retention** is enabled (console → Settings → Data Controls). |
 | The transcript, the last ≤ 6 exchanges, and Lucy's notes on the earlier ones (≤ 60 words; never a last name, address, school, phone number, email, or password) | Groq gpt-oss. Exchanges go once more to Groq's note-taking model (`qwen/qwen3.8-27b`) as they become notes | Same as above. Lucy's own memory of them is Pi RAM only, forgotten after 5 minutes of quiet. |
-| The words of a song request after "play" (for example "happy birthday"), or nothing for "any song" | Audius, as a search, and then the chosen song's ID to stream it | Governed by Audius's terms. No key, account, or child or device identifier is sent. |
+| The song the model understood a child to want: a title, an artist, or a kind of music, in the model's words (for example "Let It Go", "Idina Menzel", "jazz"), never the child's own sentence. Nothing for "any song" | Deezer, as a search or a chart request, and then a download of the chosen song's clip from Deezer's file servers | Governed by Deezer's terms. No key, account, or child or device identifier is sent. |
 | The text of Lucy's own replies and fixed lines (never the recording or the child's words as such, though a reply can echo them) | Speechify, to be spoken | Governed by Speechify's terms. The requests carry no child or device identifier. Without a Speechify key, nothing goes there. |
 | Distress-screen matches (and anything else a screen answered) | Nowhere off the Pi | Answered locally. Later turns carry only a fixed note in their place, plus Lucy's fixed line. The child's words are kept in the logbook (next row) for a grown-up to read. |
 | The logbook: what was said to Lucy and what she answered, turn by turn | Nowhere: an SQLite file on the Pi's SD card (`/var/lib/lucy/logbook.db`), readable by Lucy and root only, shown on the Conversations page of setup mode | 30 days (`logbook.keep_days`), or until a grown-up deletes it on that page. Not encrypted. |
@@ -1121,7 +1194,8 @@ grown-up.
 | Her usual loudness (the level of speech with the pauses left out; loud and quiet voices brought to the same level; a new voice heard out before it is played, a known one streamed; one gain per utterance; a quiet voice turned up without clipping; a failing voice has said nothing yet) | `tests/test_levelling.py` |
 | The goose voice (pitch raised by the ratio, a goose's resonances in and the chest tones out, ringing after a sound and not before it, level kept, room for the resonances at her usual level, peaks rounded off, the rasp following her pitch and deepest as a phrase starts, seamless across any part sizes) | `tests/test_goose_voice.py`, with speech-shaped noise and voiced tones |
 | Her pace under the goose voice (the cloud voice's SSML rate and its escaping, Piper's measured length scale; with the real voice, the same sentences take as long as in her plain voice) | `tests/test_voice.py`, `tests/test_integration.py` |
-| Volume requests (what counts as a request and what goes to the model, steps and limits, soft limiting) and her own honks (how often, never twice, never on a sad reply) | `tests/test_volume.py`, `tests/test_pipeline.py` |
+| Volume requests (the tool and what the model may write for it, steps and limits, soft limiting) and her own honks (how often, never twice, never on a sad reply) | `tests/test_volume.py`, `tests/test_pipeline.py` |
+| `lucy ask` (the prompt and tools the model is sent, what each answer is reported as, nothing sent that the safety screen stops) | `tests/test_ask.py` |
 | Motion (beak follows loudness, shuts for chimes, no dip between streamed parts, flaps on every honk of a rendered line, bobs at phrase starts but not too often, ponders, still while listening, barge-in, hold limit, coasting when idle) | `tests/test_motion.py`, with motors that record each command and its time |
 | Motor driver (L293D truth table, never braking on a change of direction, sysfs PWM on a fake tree, waiting for udev, cleanup after a partial open, config validation, keeping still when broken) | `tests/test_motors.py` |
 | Safety screens (what must be caught, and what must get through) | `tests/test_safety.py`. New disguises are also checked against an English word list. |
@@ -1166,9 +1240,15 @@ and `mypy --strict`.
 * **A new gesture:** add a `Gesture` (timed steps of body power) in
   `core/motion.py`, and a `CueKind` if a sound should trigger it.
 * **A new personality:** set `system_prompt_file`, or edit `lucy/persona.py`.
+* **Something else the model can ask for:** describe it as a `Tool`
+  (`core/types.py`), add it to `TOOLS` in `core/pipeline.py`, note its
+  `ToolCall` on the turn in `_asked_for`, and act on it in `_respond` once the
+  reply has streamed. The description is a prompt: give examples of when to
+  use it and when not to (§5.11), and try it on the real model.
 * **Another music service:** implement the `MusicLibrary` port (`find`, and
-  `stream` yielding PCM parts; `adapters/mp3.py` decodes MP3) and build it in
-  `open_jukebox` (`lucy/assembly.py`).
-* **Filtering songs:** `Jukebox.find` is where to drop tracks. Audius tracks
-  carry a `parental_warning_type` and a genre (`tracks/trending` takes
-  `genre=Kids`), which `adapters/audius.py` could pass on.
+  `load` returning a song's audio as PCM; `adapters/mp3.py` decodes MP3) and
+  build it in `open_jukebox` (`lucy/assembly.py`).
+* **Filtering songs:** every Deezer track passes through `_song` in
+  `adapters/deezer.py`, and Deezer marks each with `explicit_lyrics`, so that
+  is where to drop explicit ones. Its chart of kids' music is
+  `chart/95/tracks`. `Jukebox.pick` is where to drop a song by its name.

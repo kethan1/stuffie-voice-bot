@@ -166,7 +166,7 @@ class NoteTaker:
             Message(Role.USER, request(passage.notes, said)),
         ]
         async with aclosing(self._chat.stream(messages)) as deltas:
-            written = "".join([delta async for delta in deltas])
+            written = "".join([delta async for delta in deltas if isinstance(delta, str)])
         notes = tidy(written, self._max_words)
         # Never wipe notes: "none" over real notes is far more likely a model slip.
         if not notes or not self._fit_to_keep(notes):

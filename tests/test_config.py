@@ -77,3 +77,22 @@ def test_the_template_has_none_of_them() -> None:
     template = (Path(__file__).resolve().parent.parent / "deploy" / "config.toml").read_text()
     assert without_retired(template) == template
     assert "led" in RETIRED
+
+
+AUDIUS = """
+[music]
+base_url = "https://api.audius.co/v1"
+timeout_s = 10.0
+volume = 0.5
+max_song_s = 480.0
+"""
+
+
+def test_a_config_from_when_songs_came_from_audius_still_loads(tmp_path: Path) -> None:
+    config = parse_config(AUDIUS, tmp_path / "config.toml")
+    assert config.music.song_volume == 1.0  # the old volume of 0.5 meant something else
+    assert config.music.timeout_s == 10.0
+    tidied = without_retired(AUDIUS)
+    for gone in ("audius", "volume", "max_song_s"):
+        assert gone not in tidied
+    assert "timeout_s = 10.0" in tidied

@@ -38,6 +38,9 @@ RETIRED = frozenset(
         "local",
         "logbook.enabled",
         "memory.notes",
+        "music.base_url",
+        "music.max_song_s",
+        "music.volume",
         "safety.screen",
         "session.earcons",
         "session.greet_on_start",
@@ -162,15 +165,12 @@ class TtsSettings:
 
 @dataclass(frozen=True, slots=True)
 class MusicSettings:
-    """Songs on request, streamed from Audius (lucy.core.music, lucy.adapters.audius)."""
+    """Songs on request: 30-second clips from Deezer (lucy.core.music, lucy.adapters.deezer)."""
 
-    base_url: str = "https://api.audius.co/v1"
-    timeout_s: float = 10.0
-    """Max wait for a search, or for a song to start or keep coming."""
-    volume: float = ranged(0.5, 0, 2)
-    """1.0 plays songs as recorded, usually louder than her voice; 0.5 is about as loud."""
-    max_song_s: float = ranged(480.0, 30, 3600)
-    """Longer tracks are skipped."""
+    timeout_s: float = 5.0
+    """Max wait for a search to answer, and for a clip to download."""
+    song_volume: float = ranged(1.0, 0, 2)
+    """1.0 plays every song as loud as her voice."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,10 +1,9 @@
-"""Command-line entry point: ``lucy run | say | play | voices | motors | doctor | setup | ...``."""
+"""Command-line entry point: ``lucy run | say | ask | play | voices | motors | doctor | ...``."""
 
 import argparse
 import asyncio
 import logging
 import sys
-from collections import deque
 from contextlib import AsyncExitStack, aclosing
 from dataclasses import replace
 from pathlib import Path
@@ -39,8 +38,15 @@ def _parser() -> argparse.ArgumentParser:
         "--goose", type=float, metavar="0-1", help="try another tts.goose_voice (0 = plain)"
     )
 
-    play = commands.add_parser("play", help="play a song from Audius through the speaker")
-    play.add_argument("song", nargs="?", default="", help="what to look for (default: any song)")
+    ask = commands.add_parser(
+        "ask", help="show what the language model makes of a sentence: words, a song, her volume"
+    )
+    ask.add_argument("text", nargs="+", help="what a child might say; several are asked in turn")
+
+    play = commands.add_parser("play", help="play a song clip from Deezer through the speaker")
+    play.add_argument("song", nargs="?", default="", help="its title (default: any song)")
+    play.add_argument("--by", default="", metavar="ARTIST", help="who performs it")
+    play.add_argument("--kind", default="", metavar="KIND", help='any song of a kind: "jazz"')
 
     commands.add_parser("voices", help="list the cloud voices Lucy can speak with")
 
@@ -84,30 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(args.log_level or config.log_level)
 
     try:
-        match args.command:
-            case "run":
-                from lucy.app import run as run_lucy
-
-                return asyncio.run(run_lucy(config, keyboard=args.keyboard))
-            case "say":
-                config = _trying(config, voice_id=args.voice, goose_voice=args.goose)
-                return asyncio.run(_say(config, args.text, on_device=args.on_device))
-            case "play":
-                return asyncio.run(_play(config, args.song))
-            case "voices":
-                return asyncio.run(_voices(config))
-            case "motors":
-                return asyncio.run(_motors(config, off=args.off))
-            case "doctor":
-                from lucy.doctor import doctor as run_doctor
-
-                return asyncio.run(run_doctor(config, config_path, listen=args.listen))
-            case "setup":
-                return asyncio.run(_setup(config, config_path, args.if_offline, args.demo))
-            case "setup-card":
-                from lucy.setup.mode import print_card
-
-                return print_card(config, args.output)
+        return _run(args, config, config_path)
     except ConfigError as error:
         log.error("%s", error)
         return EXIT_CONFIG
@@ -116,6 +99,35 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except KeyboardInterrupt:
         return 130
+
+
+def _run(args: argparse.Namespace, config: Config, config_path: Path | None) -> int:
+    match args.command:
+        case "run":
+            from lucy.app import run as run_lucy
+
+            return asyncio.run(run_lucy(config, keyboard=args.keyboard))
+        case "say":
+            config = _trying(config, voice_id=args.voice, goose_voice=args.goose)
+            return asyncio.run(_say(config, args.text, on_device=args.on_device))
+        case "ask":
+            return asyncio.run(_ask(config, args.text))
+        case "play":
+            return asyncio.run(_play(config, args.song, args.by, args.kind))
+        case "voices":
+            return asyncio.run(_voices(config))
+        case "motors":
+            return asyncio.run(_motors(config, off=args.off))
+        case "doctor":
+            from lucy.doctor import doctor as run_doctor
+
+            return asyncio.run(run_doctor(config, config_path, listen=args.listen))
+        case "setup":
+            return asyncio.run(_setup(config, config_path, args.if_offline, args.demo))
+        case "setup-card":
+            from lucy.setup.mode import print_card
+
+            return print_card(config, args.output)
     return 2
 
 
@@ -150,32 +162,42 @@ async def _say(config: Config, text: str, *, on_device: bool) -> int:
     return 0
 
 
+async def _ask(config: Config, texts: list[str]) -> int:
+    from lucy.ask import ask
+    from lucy.assembly import build_cloud
+    from lucy.config import read_system_prompt
+    from lucy.core.safety import SafetyScreen
+    from lucy.persona import LUCY
+
+    prompt = read_system_prompt(config, LUCY.prompt(moving=config.motors.enabled))
+    screen = SafetyScreen(extra=config.safety.extra_patterns)
+    cloud = build_cloud(config)
+    try:
+        for text in texts:
+            print(f"{text!r}\n  {await ask(cloud.chat, screen, prompt, text)}", flush=True)
+    finally:
+        await cloud.aclose()
+    return 0
+
+
 _PLAY_RATE = 22_050  # her voice's rate; songs decode to any
 
 
-async def _play(config: Config, query: str) -> int:
+async def _play(config: Config, title: str, artist: str, kind: str) -> int:
     from lucy.assembly import open_jukebox, open_speaker
     from lucy.core.music import SongRequest
     from lucy.persona import LUCY
 
     async with AsyncExitStack() as stack:
         jukebox = open_jukebox(config, stack, LUCY.song_intros)
-        songs = await jukebox.find(SongRequest(query))
-        if not songs:
-            log.error("Audius has no song to play for %r", query)
+        song = await jukebox.pick(SongRequest(title, artist, kind))
+        if song is None:
+            log.error("Deezer has no song to play for that")
             return 1
-        song = songs[0]
-        print(f"playing {song.title}, by {song.artist} ({song.duration_s:.0f} s); Ctrl+C stops")
+        print(f"playing a bit of {song.title}, by {song.artist}; Ctrl+C stops")
         speaker = open_speaker(config, _PLAY_RATE)
         stack.push_async_callback(speaker.close)
-        queued: deque[asyncio.Future[None]] = deque()
-        async with aclosing(jukebox.play(song, _PLAY_RATE)) as parts:
-            async for part in parts:
-                queued.append(speaker.enqueue(part))
-                if len(queued) > 4:  # about a second ahead
-                    await queued.popleft()
-        for future in queued:
-            await future
+        await speaker.enqueue(await jukebox.load(song, _PLAY_RATE))
         await asyncio.sleep(config.audio.output_latency_s + 0.2)  # let the last block drain
     return 0
 

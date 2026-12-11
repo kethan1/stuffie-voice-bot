@@ -6,16 +6,19 @@
                                               think()        voice()     speak()
 
 think/voice/speak run concurrently, joined by queues; the speaker queue is bounded so a
-barge-in wastes little work. Safety screens, volume requests, song requests and knocked setup
-requests are answered on the Pi without the model. Every turn ends in :meth:`TurnPipeline._finish`,
-which records it in the conversation memory (screened turns as :data:`SCREENED` plus the
-fixed line, never the child's words) and in the grown-ups' logbook.
+barge-in wastes little work. Safety screens and knocked setup requests are answered on the
+Pi without the model. The model may ask for one of :data:`TOOLS` in place of an answer: a
+song (:mod:`lucy.core.music`) or a volume change (:mod:`lucy.core.volume`). Every turn ends
+in :meth:`TurnPipeline._finish`, which records it in the conversation memory (screened turns
+as :data:`SCREENED` plus the fixed line, never the child's words) and in the grown-ups'
+logbook.
 """
 
 import asyncio
 import logging
 import random
 from collections import deque
+from collections.abc import Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 
@@ -36,7 +39,7 @@ from lucy.core.honk import OpeningHonk
 from lucy.core.knock import asks_for_setup
 from lucy.core.metrics import TurnTimer
 from lucy.core.moves import to_script, words_of
-from lucy.core.music import Jukebox, SongRequest, song_request
+from lucy.core.music import PLAY_SONG, Jukebox, SongRequest, song_request
 from lucy.core.notes import NoteTaker
 from lucy.core.phrases import Phrase, PhraseBook
 from lucy.core.ports import (
@@ -49,16 +52,27 @@ from lucy.core.ports import (
     TextToSpeech,
     TurnLog,
 )
-from lucy.core.tasks import run_together
-from lucy.core.types import Concern, Message, Outcome, Song, Status, TurnRecord, ranged
-from lucy.core.volume import Volume, volume_request
+from lucy.core.tasks import end, run_together
+from lucy.core.types import (
+    Concern,
+    Message,
+    Outcome,
+    Song,
+    Status,
+    Tool,
+    ToolCall,
+    TurnRecord,
+    ranged,
+)
+from lucy.core.volume import SET_VOLUME, Volume, VolumeRequest, volume_request
 
 log = logging.getLogger(__name__)
 
 _AHEAD_S = 0.3
 """Seconds of audio kept queued behind the playing clip, so parts join without gaps."""
-_SONG_AHEAD_S = 1.0  # more for songs: they arrive over the network as they play
-_SONG_PARTS = 8  # decoded parts held while she introduces the song
+
+TOOLS = (PLAY_SONG, SET_VOLUME)
+"""What the chat model may ask Lucy to do in place of answering."""
 
 SCREENED = "(Lucy's safety screen stopped this part of the conversation.)"
 """Stands in for the child's words in memory when a safety screen answered."""
@@ -97,6 +111,12 @@ class _Turn:
     """The first words have been voiced (and maybe given a honk)."""
     line: str = ""
     """The fixed line said instead of, or after, an answer."""
+    asked: bool = False
+    """The model asked for a tool, whether or not Lucy can do what it asked."""
+    song: SongRequest | None = None
+    """The model asked for a song."""
+    volume: VolumeRequest | None = None
+    """The model asked for a volume change."""
     outcome: Outcome = Outcome.ANSWERED
     concern: Concern = Concern.NONE
     reasons: tuple[str, ...] = ()
@@ -112,9 +132,7 @@ class _Turn:
                 return None
             case Outcome.SCREENED | Outcome.STOPPED:
                 return SCREENED, self.line, True
-            case Outcome.VOLUME:
-                return self.transcript, self.line, False
-            case Outcome.MUSIC:
+            case Outcome.VOLUME | Outcome.MUSIC:
                 return self.transcript, " ".join([*self.spoken, self.line]).strip(), False
             case _:
                 return self.heard, " ".join(self.spoken), False
@@ -155,6 +173,7 @@ class TurnPipeline:
         self._logbook = logbook
         self._volume = volume
         self._music = music
+        self._sang_in: int | None = None  # the conversation (era) her last song was in
         self._setup = setup
         self._system_prompt = system_prompt
         self._settings = settings
@@ -242,20 +261,25 @@ class TurnPipeline:
             await self._start_setup(turn)
             return
 
-        if (request := volume_request(text)) is not None:
-            turn.outcome = Outcome.VOLUME
-            phrase = self._volume.change(request)
-            log.info("asked to be %s: volume now %+.0f dB", request.value, self._volume.db)
-            await self.say(phrase, turn=turn)
-            return
-
-        if (song := song_request(text)) is not None:
-            turn.outcome = Outcome.MUSIC
-            await self._play_song(song, turn)
-            return
-
         turn.heard = text
-        await self._stream_reply(self._conversation.prompt(self._system_prompt, text), turn)
+        prompt = self._conversation.prompt(self._system_prompt, text)
+        await self._stream_reply(prompt, turn)
+        if turn.song and turn.song.replay and self._sang_in != self._conversation.era:
+            # "Again!" after a joke: there is no song to play again, so it wants words.
+            log.info("asked to replay a song with none played")
+            turn.song = None
+        if turn.asked and not (turn.song or turn.volume or turn.spoken):
+            # Nothing Lucy can do, and nothing said: ask again, with no tool to reach for.
+            turn.asked = False
+            await self._stream_reply(prompt, turn, tools=())
+        if turn.volume is not None:
+            phrase = self._volume.change(turn.volume)
+            if turn.song is None:  # else the song says it: "play Baby Shark really loud"
+                turn.outcome = Outcome.VOLUME
+                await self.say(phrase, turn=turn)
+        if turn.song is not None:
+            turn.outcome = Outcome.MUSIC
+            await self._play_song(turn.song, turn)
 
     async def _start_setup(self, turn: _Turn) -> None:
         if not self._setup.available:
@@ -269,71 +293,62 @@ class TurnPipeline:
             await self.say(Phrase.NO_SETUP, turn)
 
     async def _play_song(self, request: SongRequest, turn: _Turn) -> None:
-        """Introduce the best playable match, then play it while it downloads."""
-        if (chosen := await self._choose_song(request, turn)) is not None:
-            await self._perform_song(*chosen, turn)
-
-    async def _choose_song(self, request: SongRequest, turn: _Turn) -> tuple[Song, str] | None:
-        """A song and its intro (as a speech script), or None once she has said why not."""
+        """Pick the song, say which it is while its clip downloads, then play the clip."""
+        if self._settings.log_transcripts:
+            log.info("the model asked for: %r", request)
         try:
-            songs = await self._music.find(request)
+            song = await self._music.pick(request)
         except LucyError as error:
             log.warning("could not look for a song: %s: %s", type(error).__name__, error)
             await self.say(Phrase.NO_MUSIC, turn=turn)
-            return None
-        for song in songs:
-            try:
-                return song, self._speakable(self._music.intro(song))
-            except ContentRefused:
-                continue  # never say a name the reply screen stops
-        log.info("found no song to play")
-        await self.say(Phrase.NO_SONG, turn=turn)
-        return None
-
-    async def _perform_song(self, song: Song, intro: str, turn: _Turn) -> None:
-        log.info("playing song %s (%.0fs)", song.id, song.duration_s)
+            return
+        if song is None:
+            log.info("found no song to play")
+            await self.say(Phrase.NO_SONG, turn=turn)
+            return
+        log.info("playing song %s", song.id)
+        self._sang_in = self._conversation.era
         if self._settings.log_transcripts:
             log.info("song: %r by %r", song.title, song.artist)
-        parts: asyncio.Queue[Pcm | None] = asyncio.Queue(maxsize=_SONG_PARTS)
-        failed: list[LucyError] = []
-        heard = False
-
-        async def fetch() -> None:
+        rate = self._tts.sample_rate
+        loading = asyncio.create_task(self._music.load(song, rate), name="song-load")
+        try:
+            await self._introduce(song, turn)
             try:
-                async with aclosing(self._music.play(song, self._tts.sample_rate)) as music:
-                    async for part in music:
-                        await parts.put(part)
-            except LucyError as error:  # what came still plays; then the song ends
-                failed.append(error)
-            await parts.put(None)
-
-        async def perform() -> None:
-            nonlocal heard
+                clip = await loading
+            except LucyError as error:
+                log.warning("could not load the song: %s: %s", type(error).__name__, error)
+                await self.say(Phrase.NO_MUSIC, turn=turn)
+                return
+            turn.timer.mark("song")
             self._indicator.show(Status.SPEAKING)
-            queue = _Lookahead(self._speaker, _SONG_AHEAD_S)
+            await self._speaker.enqueue(Pcm.silence(self._settings.sentence_pause_s, rate) + clip)
+        finally:
+            await end(loading)  # a barge-in stops the download too
+
+    async def _introduce(self, song: Song, turn: _Turn) -> None:
+        """Say which song is coming, to the end."""
+        try:
+            intro = self._speakable(self._music.intro(song))
+            self._indicator.show(Status.SPEAKING)
+            queue = _Lookahead(self._speaker, _AHEAD_S)
+            heard = False
             try:
                 async with aclosing(self._tts.stream(intro)) as voice:
                     async for audio in voice:
                         turn.timer.mark("first_audio")
                         queue.push(audio)
-                        if not turn.spoken:
+                        if not heard:
                             turn.spoken.append(intro)
+                            heard = True
                         await queue.wait()
-                queue.push(Pcm.silence(self._settings.sentence_pause_s, self._tts.sample_rate))
-                while (part := await parts.get()) is not None:
-                    turn.timer.mark("song")
-                    queue.push(part)
-                    heard = True
-                    await queue.wait()
                 await queue.finish()
             finally:
                 queue.cancel()
-
-        await run_together(fetch(), perform())
-        if failed:
-            log.warning("the song stopped: %s: %s", type(failed[0]).__name__, failed[0])
-            if not heard:
-                await self.say(Phrase.NO_MUSIC, turn=turn)
+        except ContentRefused:
+            # Her words are screened (here or by the cloud voice), songs are not: she plays
+            # it without saying its name.
+            await self.say(Phrase.SONG, turn=turn)
 
     def _finish(self, turn: _Turn) -> None:
         """Record the turn in memory and the logbook. Never raises."""
@@ -381,6 +396,17 @@ class TurnPipeline:
             )
         return words
 
+    def _asked_for(self, call: ToolCall, turn: _Turn) -> None:
+        """Note what the model asked for; it is done once its words have been said."""
+        turn.timer.mark("first_token")
+        turn.asked = True
+        if call.name == PLAY_SONG.name:
+            turn.song = turn.song or song_request(call.arguments)
+        elif call.name == SET_VOLUME.name and (change := volume_request(call.arguments)):
+            turn.volume = turn.volume or change
+        else:
+            log.warning("the model asked for something Lucy cannot do: %s", call.name)
+
     def _first_words(self, words: str, turn: _Turn) -> str:
         """``words``, maybe after an opening honk if the reply has said nothing yet."""
         if turn.opened or not words_of(words):
@@ -388,7 +414,9 @@ class TurnPipeline:
         turn.opened = True
         return self._opening.add(words)
 
-    async def _stream_reply(self, messages: list[Message], turn: _Turn) -> None:
+    async def _stream_reply(
+        self, messages: list[Message], turn: _Turn, tools: Sequence[Tool] = TOOLS
+    ) -> None:
         settings = self._settings
         texts: asyncio.Queue[Chunk | None] = asyncio.Queue()
         # (chunk words on its first part only, audio)
@@ -399,8 +427,11 @@ class TurnPipeline:
                 first_clause_min_words=settings.first_clause_min_words,
                 max_words=settings.max_chunk_words,
             )
-            async with aclosing(self._chat.stream(messages)) as deltas:
+            async with aclosing(self._chat.stream(messages, tools)) as deltas:
                 async for delta in deltas:
+                    if isinstance(delta, ToolCall):
+                        self._asked_for(delta, turn)
+                        continue
                     turn.received(delta)
                     for chunk in chunker.feed(delta):
                         texts.put_nowait(chunk)
@@ -429,6 +460,8 @@ class TurnPipeline:
         async def speak() -> None:
             item = await clips.get()
             if item is None:
+                if turn.asked:
+                    return  # a song or a volume change in place of words
                 raise ServiceError("the language model returned nothing speakable")
             self._indicator.show(Status.SPEAKING)
             turn.timer.mark("first_audio")

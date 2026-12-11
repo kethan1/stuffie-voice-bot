@@ -1,5 +1,6 @@
 """Speech-to-text and chat over an OpenAI-compatible API (GroqCloud by default)."""
 
+import json
 import logging
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import aclosing
@@ -10,7 +11,7 @@ from lucy.adapters.openai_api import ApiClient
 from lucy.core.audio import Pcm
 from lucy.core.errors import AuthenticationError, ServiceError, ServiceUnreachable
 from lucy.core.ports import ChatModel
-from lucy.core.types import Message
+from lucy.core.types import Message, Tool, ToolCall
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +76,10 @@ class ChatModelSpec:
 
 
 class StreamingChat:
-    """``POST /chat/completions`` with ``stream: true``, yielding content deltas."""
+    """``POST /chat/completions`` with ``stream: true``, yielding content deltas.
+
+    A tool the model asks for arrives in pieces too; it is yielded whole, after the words.
+    """
 
     def __init__(self, api: ApiClient, spec: ChatModelSpec, *, timeout_s: float = 10.0) -> None:
         self._api = api
@@ -86,13 +90,18 @@ class StreamingChat:
     def model(self) -> str:
         return self._spec.model
 
-    async def stream(self, messages: Sequence[Message]) -> AsyncGenerator[str, None]:
+    async def stream(
+        self, messages: Sequence[Message], tools: Sequence[Tool] = ()
+    ) -> AsyncGenerator[str | ToolCall, None]:
         payload = {
             **self._spec.params,
             "model": self._spec.model,
             "messages": [{"role": m.role.value, "content": m.content} for m in messages],
             "stream": True,
         }
+        if tools:
+            payload["tools"] = [_described(tool) for tool in tools]
+        asked: dict[int, list[str]] = {}  # by index: a tool's name, then its arguments as JSON
         async with self._api.stream_events(
             "chat/completions", payload, timeout_s=self._timeout_s
         ) as events:
@@ -103,6 +112,34 @@ class StreamingChat:
                     content = delta.get("content")
                     if content:
                         yield content
+                    for piece in delta.get("tool_calls") or ():
+                        function = piece.get("function") or {}
+                        parts = asked.setdefault(piece.get("index") or 0, ["", ""])
+                        parts[0] += function.get("name") or ""
+                        parts[1] += function.get("arguments") or ""
+        for name, arguments in asked.values():
+            yield ToolCall(name, _arguments(arguments))
+
+
+def _described(tool: Tool) -> dict[str, Any]:
+    function = {
+        "name": tool.name,
+        "description": tool.description,
+        "parameters": tool.parameters,
+    }
+    return {"type": "function", "function": function}
+
+
+def _arguments(written: str) -> Mapping[str, Any]:
+    """A tool call's arguments; none if the model wrote something other than a JSON object."""
+    try:
+        arguments = json.loads(written or "{}")
+    except ValueError:
+        arguments = None
+    if not isinstance(arguments, dict):
+        log.warning("the model asked for a tool with unreadable arguments: %.80r", written)
+        return {}
+    return arguments
 
 
 class FallbackChat:
@@ -117,10 +154,12 @@ class FallbackChat:
         self._primary = primary
         self._fallback = fallback
 
-    async def stream(self, messages: Sequence[Message]) -> AsyncGenerator[str, None]:
+    async def stream(
+        self, messages: Sequence[Message], tools: Sequence[Tool] = ()
+    ) -> AsyncGenerator[str | ToolCall, None]:
         produced = False
         try:
-            async with aclosing(self._primary.stream(messages)) as deltas:
+            async with aclosing(self._primary.stream(messages, tools)) as deltas:
                 async for delta in deltas:
                     produced = True
                     yield delta
@@ -130,6 +169,6 @@ class FallbackChat:
             log.warning("primary model failed (%s); using the fallback model", error)
         else:
             return
-        async with aclosing(self._fallback.stream(messages)) as deltas:
+        async with aclosing(self._fallback.stream(messages, tools)) as deltas:
             async for delta in deltas:
                 yield delta
