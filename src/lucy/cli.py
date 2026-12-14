@@ -184,18 +184,19 @@ _PLAY_RATE = 22_050  # her voice's rate; songs decode to any
 
 
 async def _play(config: Config, title: str, artist: str, kind: str) -> int:
-    from lucy.assembly import open_jukebox, open_speaker
+    from lucy.assembly import open_jukebox, open_speaker, start_motion
     from lucy.core.music import SongRequest
     from lucy.persona import LUCY
 
     async with AsyncExitStack() as stack:
+        puppeteer = await start_motion(config, stack)
         jukebox = open_jukebox(config, stack, LUCY.song_intros)
         song = await jukebox.pick(SongRequest(title, artist, kind))
         if song is None:
             log.error("Deezer has no song to play for that")
             return 1
         print(f"playing a bit of {song.title}, by {song.artist}; Ctrl+C stops")
-        speaker = open_speaker(config, _PLAY_RATE)
+        speaker = open_speaker(config, _PLAY_RATE, listener=puppeteer)
         stack.push_async_callback(speaker.close)
         await speaker.enqueue(await jukebox.load(song, _PLAY_RATE))
         await asyncio.sleep(config.audio.output_latency_s + 0.2)  # let the last block drain

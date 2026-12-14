@@ -70,8 +70,9 @@ Lucy uses whichever USB speaker is plugged in. The same goes for the mic.
 
 ## Motors
 
-Lucy's beak opens in time with her voice, and her body flaps on every "Honk!"
-and bobs as she talks (`lucy.core.motion`, ARCHITECTURE.md §5.7).
+Lucy's beak opens in time with her voice and with the songs she plays, and
+her body flaps on every "Honk!" and bobs as she talks (`lucy.core.motion`,
+ARCHITECTURE.md §5.7).
 
 **The beak** is a hinged lower beak that the motor pulls open against a light
 spring. The motor only ever pushes it open, by an amount that follows how loud
@@ -92,6 +93,7 @@ because it holds the lines:
 sudo systemctl stop lucy
 sudo lucy motors          # the beak opens wide 3 times, then a little 3 times; the body forward, then back
 sudo lucy say "Honk! Did you know geese can fly in a V?"   # watch the beak follow her voice
+sudo lucy play "baby shark"                                # and sing along to a song
 sudo systemctl start lucy
 ```
 

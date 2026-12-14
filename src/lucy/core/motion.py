@@ -2,10 +2,10 @@
 
 The beak is spring-return: it opens with loudness per 25 ms frame and closes over a few
 frames. The body flaps on honk cues, bobs at phrase starts, tilts while thinking, and plays
-a :class:`Routine` on move cues. Nothing moves while listening (motor noise), and chimes
-and songs keep the beak shut. Moves are timed against when audio reaches the speaker, ``lead_s``
-early. ``max_hold_s`` rests a stalled motor before it overheats in the plush; idle motors
-coast.
+a :class:`Routine` on move cues. Through a song the beak follows the tune instead. Nothing
+moves while listening (motor noise), and chimes keep the beak shut. Moves are timed against
+when audio reaches the speaker, ``lead_s`` early. ``max_hold_s`` rests a stalled motor before
+it overheats in the plush; idle motors coast.
 """
 
 import asyncio
@@ -41,6 +41,12 @@ _CONTIGUOUS_S = 0.03  # a clip this close to the last one continues its sound
 _SHUT_AFTER_S = 0.1  # shut the beak if no clip continues the sound by then
 _HOLD_REST_S = 0.2  # rest after running max_hold_s
 _SLACK_S = 0.002  # moves due this close together are made together
+# Songs are mastered loud and even: as speech, one holds the beak wide open throughout.
+_TUNE_HZ = (300.0, 3000.0)  # singing and melody; bass and drums sit below
+_TUNE_AROUND_S = 2.0  # the stretch of song each frame is set against
+_TUNE_SHUT, _TUNE_WIDE = 0.4, 0.85  # how far up the tune's levels over that stretch
+_TUNE_LEAST_DB = 4.0  # from shut to wide, so a held note does not flutter the beak
+_TUNE_HUSH_DBFS = SPEECH_DBFS - 30.0  # quieter is silence
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +128,8 @@ mechanism, retune with ``lucy say "*bob* *flap* *dance*"``.
 
 
 def loudness(audio: Pcm) -> Levels:
-    """Unsmoothed beak opening (0 to 1) per :data:`FRAME_S` frame; chimes and songs are silence.
+    """Unsmoothed beak opening (0 to 1) per :data:`FRAME_S` frame of her voice; chimes and
+    songs are silence here (:func:`singing`).
 
     A short last frame is measured over its own samples, so no dip at stream seams.
     """
@@ -141,6 +148,39 @@ def loudness(audio: Pcm) -> Levels:
     for cue in audio.cues:
         if cue.kind in (CueKind.CHIME, CueKind.MUSIC):
             levels[round(cue.start_s / FRAME_S) : math.ceil(cue.end_s / FRAME_S - 1e-9)] = 0.0
+    return levels
+
+
+def singing(audio: Pcm) -> Levels:
+    """Unsmoothed beak opening per frame through the songs in ``audio``; 0 outside them.
+
+    Follows the tune, set against its own level around then: open on notes, shut between.
+    """
+    size = max(1, round(FRAME_S * audio.sample_rate))
+    levels = np.zeros(-(-audio.frames // size))
+    for cue in audio.cues:
+        if cue.kind is CueKind.MUSIC:
+            first, last = round(cue.start_s / FRAME_S), math.ceil(cue.end_s / FRAME_S - 1e-9)
+            sung = _tune(audio.samples()[first * size : last * size], size, audio.sample_rate)
+            levels[first : first + sung.size] = sung
+    return levels
+
+
+def _tune(samples: npt.NDArray[np.int16], size: int, sample_rate: int) -> Levels:
+    """Beak opening for each whole ``size``-sample frame of a song."""
+    count = samples.size // size
+    if count == 0:
+        return np.zeros(0)
+    frames = samples[: count * size].reshape(count, size) / 32768.0  # floats first: faster
+    hz = np.fft.rfftfreq(size, 1.0 / sample_rate)
+    band = (hz >= _TUNE_HZ[0]) & (hz <= _TUNE_HZ[1])
+    power = (np.abs(np.fft.rfft(frames, axis=1)[:, band]) ** 2).sum(axis=1) * 2.0 / size**2
+    dbfs = np.maximum(10.0 * np.log10(np.maximum(power, 1e-18)), _TUNE_HUSH_DBFS)
+    half = round(_TUNE_AROUND_S / FRAME_S / 2)
+    around = np.lib.stride_tricks.sliding_window_view(np.pad(dbfs, half, "reflect"), 2 * half + 1)
+    ranked = np.sort(around, axis=1)
+    shut, wide = (ranked[:, round(rank * 2 * half)] for rank in (_TUNE_SHUT, _TUNE_WIDE))
+    levels: Levels = np.clip((dbfs - shut) / np.maximum(wide - shut, _TUNE_LEAST_DB), 0.0, 1.0)
     return levels
 
 
@@ -233,7 +273,8 @@ class Puppeteer:
         gap = at - self._sound_end
         contiguous = gap < _CONTIGUOUS_S
         levels = loudness(audio)
-        openings = beak_openings(levels, self._beak_end if contiguous else 0.0)
+        sounds = np.maximum(levels, singing(audio))  # her voice, or a song's tune
+        openings = beak_openings(sounds, self._beak_end if contiguous else 0.0)
         starts, quiet_end = phrase_starts(levels, self._quiet_end + max(0.0, gap))
         begin = at - settings.lead_s
         moves = [
@@ -241,8 +282,10 @@ class Puppeteer:
             for cue in audio.cues
             if cue.kind is CueKind.MOVE and cue.move is not None
         ]
+        songs = [cue for cue in audio.cues if cue.kind is CueKind.MUSIC]
         for start_s, routine in moves:
-            beak_through(openings, start_s, routine.beak)
+            if not any(song.start_s <= start_s < song.end_s for song in songs):  # there it sings
+                beak_through(openings, start_s, routine.beak)
 
         last = self._beak_end if contiguous else math.nan  # nan: always set the first frame
         for index, opening in enumerate(openings):

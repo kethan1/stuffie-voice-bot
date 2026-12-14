@@ -1,6 +1,6 @@
 """The :class:`Pcm` audio type (mono int16 LE) and Lucy's small DSP helpers.
 
-:class:`Cue` regions label parts of a clip (honk, chime, move) and survive joins, so
+:class:`Cue` regions label parts of a clip (honk, chime, move, music) and survive joins, so
 the motors (:mod:`lucy.core.motion`) can follow them inside pre-rendered lines.
 """
 
@@ -30,7 +30,7 @@ class CueKind(StrEnum):
     MOVE = "move"
     """A pause for a deliberate move (:mod:`lucy.core.moves`)."""
     MUSIC = "music"
-    """A song, not her voice: the beak stays shut."""
+    """A song, not her voice: the beak follows its tune, not its loudness."""
 
 
 @dataclass(frozen=True, slots=True)

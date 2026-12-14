@@ -269,5 +269,5 @@ def _prepared(clip: Pcm, volume: float) -> Pcm:
     gain_db = 0.0 if level.dbfs is None else min(SPEECH_DBFS - level.dbfs, _MOST_BOOST_DB)
     music = fade(amplify(clip, volume * 10.0 ** (gain_db / 20.0)), _FADE_IN_S, _FADE_OUT_S)
     dance = Cue(CueKind.MOVE, 0.0, 0.0, Move.DANCE)
-    # Cued as music, so her beak stays shut.
+    # Cued as music, so her beak follows the tune (lucy.core.motion).
     return replace(music, cues=(Cue(CueKind.MUSIC, 0.0, music.duration), dance))

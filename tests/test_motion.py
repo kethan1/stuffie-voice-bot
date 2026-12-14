@@ -5,11 +5,13 @@ for real to check timing.
 """
 
 import asyncio
+import itertools
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from lucy.core.audio import CueKind, Pcm, chime
+from lucy.core.audio import Cue, CueKind, Pcm, amplify, chime
 from lucy.core.honk import Call, GooseCalls, HonkingVoice, Mood
 from lucy.core.levelling import SPEECH_DBFS
 from lucy.core.motion import (
@@ -21,6 +23,7 @@ from lucy.core.motion import (
     beak_through,
     loudness,
     phrase_starts,
+    singing,
 )
 from lucy.core.moves import MovingVoice, pause_for
 from lucy.core.speech import render
@@ -37,6 +40,17 @@ def loud(seconds: float) -> Pcm:
 
 def quiet(seconds: float) -> Pcm:
     return Pcm.silence(seconds, RATE)
+
+
+def song(notes: int) -> Pcm:
+    """``notes`` notes, 0.2 s long and 0.3 s apart, over a steady bass: as loud all through."""
+    tune = np.tile((loud(0.2) + quiet(0.3)).samples(), notes) / 32768.0
+    bass = 0.4 * np.sin(2 * np.pi * 80 * np.arange(tune.size) / RATE)
+    return Pcm.from_float(tune + bass, RATE).cued(CueKind.MUSIC)
+
+
+def times_opened(powers: list[float]) -> int:
+    return sum(not before and after > 0 for before, after in itertools.pairwise([0.0, *powers]))
 
 
 def rig(settings: MotionSettings = STILL_BODY) -> tuple[Puppeteer, FakeMotors]:
@@ -84,6 +98,38 @@ class TestLoudness:
         levels = loudness(loud(0.1) + ding)
         assert levels[:4].min() > 0.9
         assert not levels[4:].any()
+
+
+class TestSinging:
+    def test_her_voice_is_not_a_song(self) -> None:
+        assert not singing(loud(0.2)).any()
+        assert not loudness(song(2)).any()
+
+    def test_the_beak_opens_on_each_note_of_a_song_that_is_loud_all_through(self) -> None:
+        tune = song(4)
+        assert loudness(replace(tune, cues=())).min() == 1.0  # as speech: wide open throughout
+        levels = singing(tune).reshape(4, 20)  # 0.5 s to a note
+        assert levels[:, :8].min() == 1.0
+        assert not levels[:, 8:].any()
+
+    def test_it_goes_by_the_songs_own_level(self) -> None:
+        assert singing(amplify(song(4), 0.2)).tolist() == singing(song(4)).tolist()
+
+    def test_a_held_note_shuts_it(self) -> None:
+        assert singing(loud(3.0).cued(CueKind.MUSIC)).max() < 0.05
+
+    def test_a_silent_song_keeps_it_shut(self) -> None:
+        assert not singing(quiet(1.0).cued(CueKind.MUSIC)).any()
+
+    def test_a_song_inside_a_clip_is_sung_where_it_is(self) -> None:
+        clip = loud(0.5) + song(2) + loud(0.5)
+        levels = singing(clip)
+        assert len(levels) == 80
+        assert np.flatnonzero(levels).tolist() == [*range(20, 28), *range(40, 48)]
+
+    @pytest.mark.parametrize("seconds", [0.01, 0.025, 0.06])
+    def test_a_song_cut_to_a_moment_is_no_trouble(self, seconds: float) -> None:
+        assert not singing(loud(seconds).cued(CueKind.MUSIC)).any()
 
 
 class TestShape:
@@ -140,11 +186,22 @@ class TestBeak:
         await play_at_once(puppeteer, chime([(587.0, 0.05), (880.0, 0.07)], RATE, volume=0.9))
         assert motors.moves == []
 
-    async def test_stays_shut_and_still_through_a_song(self) -> None:
+    async def test_sings_along_to_a_song_with_her_body_still(self) -> None:
         puppeteer, motors = rig(MotionSettings(lead_s=0.0, bob_every_s=0.5))
-        song = quiet(0.5) + loud(1.0)
-        await play_at_once(puppeteer, song.cued(CueKind.MUSIC))
-        assert motors.moves == []  # no beak, and no bob at the loud start
+        await play_at_once(puppeteer, song(4))
+        beak = motors.powers(Motor.BEAK)
+        assert times_opened(beak) == 4  # once a note
+        assert max(beak) == pytest.approx(STILL_BODY.beak_max_power)
+        assert beak[-1] == 0.0
+        assert motors.of(Motor.BODY) == []  # no bob as each note starts
+
+    async def test_a_dance_in_a_song_leaves_her_beak_to_the_tune(self) -> None:
+        puppeteer, motors = rig()
+        tune = song(6)  # as long as the dance
+        dance = Cue(CueKind.MOVE, 0.0, 0.0, Move.DANCE)
+        await play_at_once(puppeteer, replace(tune, cues=(*tune.cues, dance)))
+        assert sum(power > 0 for power in motors.powers(Motor.BODY)) == 6  # bob, bob, flap, twice
+        assert times_opened(motors.powers(Motor.BEAK)) == 6  # the notes, not the dance's clacks
 
     async def test_a_motor_that_runs_too_long_rests(self) -> None:
         settings = MotionSettings(lead_s=0.0, bob_every_s=0.0, max_hold_s=0.1)

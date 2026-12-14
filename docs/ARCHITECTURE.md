@@ -530,6 +530,19 @@ her. `Puppeteer` drives them from two inputs:
   and closes over about three frames, as a spring-loaded beak would. On her
   speech it is shut a little under a third of the time and wide open a quarter
   to a third.
+* **In a song the beak follows the tune.** Songs are mastered loud and even:
+  measured like her speech, six clips (pop, a film song, jazz, classical)
+  held the beak open for 5 to 23 s at a stretch. So where a clip is cued as
+  music, each frame's level between 300 Hz and 3 kHz (singing and melody;
+  bass and drums sit below) is set against that level over the 2 s around
+  it. At or under the 40th percentile the beak is shut, at the 85th it is
+  wide open, and the two count as at least 4 dB apart, so a held note does
+  not flutter it. On those clips the beak then moves much as it does for
+  speech: it opens 2.5 to 3.8 times a second, is shut 36 to 41 % of the time
+  and wide open 20 to 28 %, never stays open longer than 1.1 s (inside
+  `max_hold_s`), and opens where notes start (spectral flux there is 1.8 to
+  2.6 times the song's average). Her body does not bob to a song, and a move
+  cued inside one (the dance as it starts) leaves the beak to the tune.
 * **A honk is a flap.** Audio carries cue regions (`Pcm.cues`, like the cue
   regions of a WAV file). `GooseCalls` marks each call as a honk, earcons are
   marked as chimes, and cues survive joins, so a honk inside a pre-rendered
@@ -889,8 +902,8 @@ real recording.
   is louder than another, and the volume a child asks for applies to both.
   Clips are cut from the middle of a song, so they fade in (0.3 s) and out
   (1.5 s).
-* **Moving:** the beak stays shut (songs are cued as music, like chimes), and
-  she dances once as the song starts.
+* **Moving:** songs are cued as music, so her beak follows the tune (§5.7),
+  and she dances once as the song starts.
 * **Stopping:** a squeeze or a tap stops the song like any reply (barge-in),
   and a download still under way. If the search fails, she says her music
   isn't working. If the clip cannot be loaded, she finishes introducing it and

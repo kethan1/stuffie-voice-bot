@@ -74,12 +74,13 @@ sudo systemctl start lucy
 
 With motors (`--motors`), check them before closing the plush. Each motor
 moves on its own first, then `lucy say` shows the beak following her voice and
-the body flapping on the honk:
+the body flapping on the honk, and `lucy play` shows the beak singing along:
 
 ```bash
 sudo systemctl stop lucy
 sudo lucy motors                   # beak: wide x3, a little x3; body: forward, then back
 sudo lucy say "Honk! Did you know geese fly in a V to save energy?"
+sudo lucy play "baby shark"
 sudo systemctl start lucy
 ```
 

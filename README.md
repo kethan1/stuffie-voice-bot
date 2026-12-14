@@ -40,14 +40,14 @@ a sentence or two, short and cheeky, usually starting within about a second.
   language model works out which song is meant, and she plays a 30-second clip
   of the real recording, from [Deezer](https://www.deezer.com)'s free
   catalogue, which needs no API key. She says what it is and who made it,
-  dances as it starts, and a squeeze of her wing stops it. "Again!" and
-  "another one!" work too. Songs are not filtered yet: explicit tracks play
-  too. `lucy play "happy birthday"` tries one.
-* **Alive:** her beak opens and shuts in time with every syllable, and her body
-  flaps whenever she honks and bobs as she starts each phrase. Two small motors
-  on an L293D driver follow the sound itself, as it reaches the speaker. She
-  keeps still while she listens, and if the motors aren't wired she simply
-  talks without them.
+  dances as it starts, sings along with her beak, and a squeeze of her wing
+  stops it. "Again!" and "another one!" work too. Songs are not filtered yet:
+  explicit tracks play too. `lucy play "happy birthday"` tries one.
+* **Alive:** her beak opens and shuts in time with every syllable, and with
+  the tune of a song. Her body flaps whenever she honks and bobs as she starts
+  each phrase. Two small motors on an L293D driver follow the sound itself, as
+  it reaches the speaker. She keeps still while she listens, and if the motors
+  aren't wired she simply talks without them.
 * **Fast:** everything streams. Lucy starts speaking her first sentence while
   the rest is still being written, and plays its audio as it arrives. The
   HTTPS connections are warmed up while the child is still talking. Wi-Fi
