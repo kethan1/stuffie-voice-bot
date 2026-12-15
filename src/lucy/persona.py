@@ -152,7 +152,7 @@ MOVING_SYSTEM_PROMPT = _system_prompt(moving=True)
 
 LINES: Mapping[Phrase, Sequence[str]] = {
     Phrase.GREETING: (
-        "Honk! Lucy here, smartest goose alive. Squeeze my wing and ask me anything!",
+        "Honk! Lucy here, the smartest goose around. Squeeze my wing and ask me anything!",
         "Honk! Lucy's awake. Squeeze my wing and ask me something tricky!",
         "Honk honk! It's Lucy. Squeeze my wing and try to stump me!",
     ),
